@@ -39,6 +39,7 @@ textarea { min-height: 160px; font-size: 14px; }
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 10px; }
 .pill { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: var(--skip); color: var(--muted); white-space: nowrap; }
 .pill.ready, .pill.created { background: var(--ok-bg); color: var(--ok); } .pill.approved { background: var(--warn-bg); color: var(--gold-text); }
+.pill.waiting { background: var(--warn-bg); color: var(--gold-text); }
 .pill.recording, .pill.processing { background: #f6eceb; color: var(--maroon); } .pill.error { background: #fbe9e7; color: #a12a1f; }
 .mrow { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line); text-decoration: none; color: inherit; }
 .mrow:first-of-type { border-top: 0; } .mrow .meta { margin-left: auto; text-align: right; font-size: 13px; color: var(--muted); flex: none; }
@@ -368,7 +369,7 @@ async function viewHome() {
       ${list.length ? list.map(m => `<a class="mrow" href="#/m/${encodeURIComponent(m.id)}">
         <div style="flex:1 1 auto"><div class="clip" style="font-weight:700">${esc(m.title)}</div>
           <div class="small muted">${esc(longDate(m.date))} ${m.access?.visibility === 'private' ? `<span class="lock">🔒 ${esc(accessLabel(m.access))}</span>` : ''}</div></div>
-        <div class="meta"><span class="pill ${esc(m.status)}">${esc(m.status)}</span>
+        <div class="meta"><span class="pill ${esc(m.status)}">${esc(m.status === 'waiting' ? 'minutes coming' : m.status)}</span>
           ${m.tasks ? `<div>${m.tasks} tasks · ${m.approved} approved</div>` : ''}</div></a>`).join('')
         : '<div class="empty">No meetings yet.</div>'}
     </div>`;
@@ -559,7 +560,7 @@ function viewNew() {
     $('state').textContent = 'Sending the last minute…';
     while (queue.length || sending) { await pump(); await new Promise(r => setTimeout(r, 500)); if (queue.length && !sending) await new Promise(r => setTimeout(r, 3000)); }
     try { ctx.close(); } catch {}
-    $('state').innerHTML = '<span class="dot"></span>Claude is writing the minutes (about 1 minute, longer for long meetings)…';
+    $('state').innerHTML = '<span class="dot"></span>Saving the meeting…';
     try {
       // After a long sleep the server may already have written the minutes (it does that after 2 quiet hours).
       const cur = await api(`/api/meetings/${encodeURIComponent(id)}`).catch(() => ({}));
@@ -617,7 +618,9 @@ async function viewMeeting(id) {
     <p class="small" style="margin:4px 0 0"><span class="who">In this meeting: ${d.participants?.length ? esc(peopleLabel(d.participants)) : 'not listed'}</span>
       ${d.can_manage ? ' <button class="btn plain sm" id="chppl">Edit</button>' : ''}</p>
     <p class="small muted" style="margin:4px 0 0">Speakers aren't separated (one microphone). Owners come from names people said, or, with 4 or fewer people listed, from the conversation (marked “inferred”).</p>
-    ${d.status !== 'ready' ? `<div class="card" style="margin-top:10px"><span class="pill ${esc(d.status)}">${esc(d.status)}</span>
+    ${d.status === 'waiting' ? `<div class="card" style="margin-top:10px;border-left:4px solid var(--gold)"><span class="pill waiting">minutes coming</span>
+       <p class="small" style="margin:6px 0 0">The recording is saved. Claude writes the minutes and tasks shortly, usually within 30 minutes during work hours. Check back later.</p></div>`
+    : d.status !== 'ready' ? `<div class="card" style="margin-top:10px"><span class="pill ${esc(d.status)}">${esc(d.status)}</span>
        ${d.error ? `<p class="err">${esc(d.error)}</p>` : ''}
        ${(d.pieces || []).length ? `<button class="btn" id="retry" style="margin-top:8px">${d.status === 'processing' ? 'Still working… check again' : 'Make the minutes'}</button>` : ''}</div>` : ''}
     ${approved ? `<div class="card small" style="background:var(--ink);color:#fff;margin-top:10px"><b>${approved} approved</b>, waiting to be sent from Outlook (via Claude Code).</div>` : ''}
