@@ -5,7 +5,7 @@
 import type { User } from "./auth";
 import {
 	HttpError, approvedActions, runSweep, deleteMeeting, finish, getHints, getMeeting, listMeetings, putHints,
-	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff, staffSignLink, appOrigin,
+	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff, staffSignLink, appOrigin, minutesQueue, getMinutesBrief, saveMinutes,
 } from "./index";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -18,9 +18,9 @@ type Tool = { name: string; description: string; inputSchema: Record<string, unk
 const TOOLS: Tool[] = [
 	{
 		name: "list_meetings", annotations: { readOnlyHint: true },
-		description: "List meetings, newest first, with status (recording / processing / ready / error), task and approved counts, and who can see each one.",
+		description: "List meetings, newest first, with status (recording / waiting = minutes not written yet / processing / ready / error), task and approved counts, and who can see each one.",
 		inputSchema: { type: "object", properties: { limit: { type: "integer", minimum: 1, maximum: 500 },
-			status: { type: "string", enum: ["recording", "processing", "ready", "error"] } } },
+			status: { type: "string", enum: ["recording", "waiting", "processing", "ready", "error"] } } },
 		run: (u, a) => listMeetings(u, a.limit || 50, a.status),
 	},
 	{
@@ -57,9 +57,27 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "regenerate_minutes", annotations: { destructiveHint: true },
-		description: "Re-write a meeting's minutes with Claude from its transcript (uses the current name hints). Replaces pending/approved/skipped actions; items already created or sent are kept. Costs about $0.20 per hour of meeting and can take several minutes.",
+		description: "Put a meeting back in the minutes queue (status waiting) so its minutes get written again from the transcript, then write them with get_minutes_brief + save_minutes. Replaces pending/approved/skipped actions; items already created or sent are kept.",
 		inputSchema: { type: "object", required: ["id"], properties: id },
 		run: (u, a) => finish(u, a.id),
+	},
+	{
+		name: "minutes_queue", annotations: { readOnlyHint: true },
+		description: "Meetings whose minutes still need writing (status waiting, or error from an earlier failed attempt). For each: get_minutes_brief, write the minutes yourself, then save_minutes.",
+		inputSchema: { type: "object", properties: {} },
+		run: u => minutesQueue(u),
+	},
+	{
+		name: "get_minutes_brief", annotations: { readOnlyHint: true },
+		description: "Everything needed to write one meeting's minutes: the secretary instructions (system), the meeting details, staff list, name hints, attendees and full transcript (user), and the JSON schema the minutes must match.",
+		inputSchema: { type: "object", required: ["id"], properties: id },
+		run: (u, a) => getMinutesBrief(u, a.id),
+	},
+	{
+		name: "save_minutes",
+		description: "Save minutes you wrote for a meeting. `minutes` must match the schema from get_minutes_brief (summary, topics, decisions, action_items, follow_up_meetings, open_questions, recap_email_subject, recap_email_body). Marks the meeting ready and creates its pending actions for staff to accept.",
+		inputSchema: { type: "object", required: ["id", "minutes"], properties: { ...id, minutes: { type: "object", description: "The minutes JSON" } } },
+		run: (u, a) => saveMinutes(u, a.id, a.minutes),
 	},
 	{
 		name: "set_meeting_access",

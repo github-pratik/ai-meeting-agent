@@ -75,7 +75,9 @@ Rules:
 
 const ts = (s: number) => new Date(Math.max(0, s) * 1000).toISOString().substring(11, 19);
 
-export async function writeMinutes(apiKey: string, org: Org, title: string, date: string,
+// The exact instructions and input the minutes writer gets. Shared by the API path below and the Claude Code path
+// (MCP get_minutes_brief / save_minutes), so both produce the same minutes.
+export function minutesBrief(org: Org, title: string, date: string,
 	pieces: { start_s: number; text: string }[], hints?: Hints | null,
 	attendees: { name: string; role?: string; org?: string; guest: boolean }[] = [], alreadyAccepted: string[] = []) {
 	const day = new Date(`${date}T12:00:00Z`);
@@ -89,15 +91,20 @@ Vocabulary: ${org.vocabulary.join(", ")}` +
 		(attendees.length ? `\nAttendees (${attendees.length}): ${attendees.map(a => a.guest ? `${a.name} (guest${a.org ? `, ${a.org}` : ""})` : `${a.name} (staff, ${a.role || ""})`).join("; ")}` : "\nAttendees: not given") +
 		(hints?.people?.length ? `\nKnown people (CRM spelling; note = lead or batch): ${hints.people.map(p => p.note ? `${p.name} [${p.note}]` : p.name).join("; ")}` : "") +
 		(hints?.employers?.length ? `\nKnown employers: ${hints.employers.join("; ")}` : "");
+	return { system: SYSTEM(org), user: `${context}\n<transcript>\n${transcript}\n</transcript>` };
+}
+export const minutesSchema = () => z.toJSONSchema(Minutes);
 
+export async function writeMinutes(apiKey: string, ...args: Parameters<typeof minutesBrief>) {
+	const brief = minutesBrief(...args);
 	const client = new Anthropic({ apiKey });
 	const res = await client.messages.parse(
 		{
 			model: MODEL,
 			max_tokens: 16000,
-			system: SYSTEM(org),
+			system: brief.system,
 			output_config: { effort: "medium", format: zodOutputFormat(Minutes) },
-			messages: [{ role: "user", content: `${context}\n<transcript>\n${transcript}\n</transcript>` }],
+			messages: [{ role: "user", content: brief.user }],
 			// On a safety decline, re-run on Anthropic's recommended fallback model instead of failing.
 			fallbacks: "default",
 		} as Parameters<typeof client.messages.parse>[0],

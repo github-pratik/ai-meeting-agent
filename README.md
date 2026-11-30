@@ -7,8 +7,8 @@ and taps Record. The agent transcribes the meeting as it happens, writes the min
 commitment into a proposed task with an owner and a due date. A person approves each one before it
 becomes a Zoho CRM task, a calendar invite, or a recap email.
 
-It runs in the cloud on free tiers. The only paid part is the AI that writes the minutes, about
-**$0.03–0.20 per meeting**.
+It runs in the cloud on free tiers. The minutes are written by Claude: either **Claude Code on your Claude
+subscription** (the default, no API bill) or the Claude API, about **$0.03–0.20 per meeting**.
 
 ![Action review screen](docs/actions.png)
 
@@ -34,7 +34,7 @@ flowchart LR
     W -.->|only if Cloudflare fails| G[Groq Whisper<br/>large-v3-turbo<br/><i>backup, free</i>]
     CF --> DB[(Cloudflare D1<br/>meetings, transcript,<br/>minutes, approvals)]
     G --> DB
-    DB -->|Stop pressed| C[Claude API<br/>structured minutes]
+    DB -->|Stop pressed| C[Claude Code or Claude API<br/>structured minutes]
     C --> R{Staff review<br/>approve / edit / skip}
     R -->|approved| A[Claude Code<br/>meeting-agent MCP server<br/>+ Zoho / Microsoft 365 MCP]
     A --> T[(Zoho CRM task)]
@@ -48,7 +48,7 @@ flowchart LR
 | Speech-to-text | Cloudflare Workers AI, Whisper large-v3-turbo | Accurate on accents and staff names when given a name prompt | Free (~3.5 h audio/day) |
 | Backup speech-to-text | Groq, Whisper large-v3-turbo | Steps in automatically if Cloudflare fails on a piece, so no minute is lost | Free tier |
 | Storage | Cloudflare D1 (SQLite) | Meetings, transcript pieces, minutes and approval state | Free |
-| Minutes | Claude API (Opus 5.5) | Reliable structured output; refuses to invent owners or tasks | ~$0.03 per 5 min, ~$0.15 per hour |
+| Minutes | Claude Code (subscription) or Claude API | Reliable structured output; refuses to invent owners or tasks | Subscription, or ~$0.15 per hour on the API |
 | Sign-in | Zoho accounts (OpenID Connect) | Staff use the work account they already have; no passwords stored | Free |
 | Automation | The app's own MCP server (`/mcp`) | Claude Code lists approved items, creates them, and marks them done | Free |
 | Actions | Claude Code + MCP connectors | CRM and email writes use the admin's signed-in connectors, so no credentials live in the web app | Existing licences |
@@ -197,7 +197,15 @@ claude mcp add --transport http --scope local meeting-agent https://<your-worker
 ```
 
 Tools: `list_meetings`, `get_meeting`, `get_transcript`, `list_approved_actions`, `update_action`, `regenerate_minutes`,
-`set_meeting_access`, `update_meeting`, `delete_meeting`, `list_staff`, `get_name_hints`, `set_name_hints`, `sync_now`, `app_status`.
+`minutes_queue`, `get_minutes_brief`, `save_minutes`, `set_meeting_access`, `update_meeting`, `delete_meeting`, `list_staff`,
+`save_staff`, `remove_staff`, `make_sign_in_link`, `get_name_hints`, `set_name_hints`, `sync_now`, `app_status`.
+
+**Who writes the minutes (`MINUTES_MODE`).** With `claude-code` (the default) a stopped meeting shows
+"minutes coming" and waits in a queue. A scheduled Claude Code task, running on your Claude subscription, checks the
+queue every 30 minutes on weekdays: `minutes_queue` → `get_minutes_brief` (the same instructions, name hints and JSON
+schema the API path uses) → writes the minutes → `save_minutes`, which validates them against the schema. The
+computer running Claude Code has to be on. Set `MINUTES_MODE` to `api` (with `ANTHROPIC_API_KEY`) to have the Worker
+call the Claude API itself and get minutes about 15 seconds after Stop.
 A typical run: list approved items → create each one in the CRM or Outlook (with the user's OK) → `update_action`
 marks it done, and the web page shows it.
 

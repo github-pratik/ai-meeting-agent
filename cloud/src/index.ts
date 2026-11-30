@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { env } from "cloudflare:workers";
 import page from "./page.html?raw";
-import { writeMinutes, type Hints, type MinutesT, type Org } from "./minutes";
+import { Minutes, minutesBrief, minutesSchema, writeMinutes, type Hints, type MinutesT, type Org } from "./minutes";
 import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, makeSignLink, signLink, staffByEmail, type User } from "./auth";
 import { handleMcp } from "./mcp";
 import { sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
@@ -210,41 +210,86 @@ async function groqTranscribe(audioB64: string, prompt: string) {
 	throw new Error(last);
 }
 
+// Who writes the minutes. "claude-code" (default): the meeting waits in a queue and Claude Code, on the team's Claude
+// subscription, writes them through the MCP tools get_minutes_brief / save_minutes (a scheduled task checks the queue).
+// "api": the Worker calls the Claude API itself, which needs ANTHROPIC_API_KEY and API credit.
+const apiMinutes = () => (env.MINUTES_MODE as string) === "api" && !!env.ANTHROPIC_API_KEY;
+
+async function transcriptOf(id: string) {
+	return (await (await db()).prepare("SELECT start_s, text FROM pieces WHERE meeting_id = ? ORDER BY idx").bind(id)
+		.all<{ start_s: number; text: string }>()).results.filter(p => p.text);
+}
+async function keptActions(id: string) {
+	return (await (await db()).prepare("SELECT key, type, data FROM actions WHERE meeting_id=? AND status NOT IN ('pending','skipped')")
+		.bind(id).all<{ key: string; type: string; data: string }>()).results;
+}
+const keptTitlesOf = (kept: { type: string; data: string }[]) =>
+	kept.filter(k => k.type === "task").map(k => { const x = JSON.parse(k.data); return `${x.task} (${x.owner})`; });
+
 export async function finish(u: User, id: string) {
 	const m = await loadMeeting(u, id);
 	const d = await db();
-	const pieces = (await d.prepare("SELECT start_s, text FROM pieces WHERE meeting_id = ? ORDER BY idx").bind(id)
-		.all<{ start_s: number; text: string }>()).results.filter(p => p.text);
+	const pieces = await transcriptOf(id);
 	if (!pieces.length) {
 		await d.prepare("UPDATE meetings SET status='error', error=? WHERE id=?").bind("Nothing was heard in the recording.", id).run();
 		throw new HttpError(400, "Nothing was heard in the recording.");
 	}
+	if (!apiMinutes()) {
+		await d.prepare("UPDATE meetings SET status='waiting', error=NULL WHERE id=?").bind(id).run();
+		return { ok: true, waiting: true, message: "Queued: Claude Code will write the minutes." };
+	}
 	await d.prepare("UPDATE meetings SET status='processing', error=NULL WHERE id=?").bind(id).run();
 	try {
-		const kept = (await d.prepare("SELECT key, type, data FROM actions WHERE meeting_id=? AND status NOT IN ('pending','skipped')")
-			.bind(id).all<{ key: string; type: string; data: string }>()).results;
-		const keptTitles = kept.filter(k => k.type === "task").map(k => { const x = JSON.parse(k.data); return `${x.task} (${x.owner})`; });
-		const { minutes, cost } = await writeMinutes(env.ANTHROPIC_API_KEY, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitles);
-		const used = new Set(kept.map(k => k.key));
-		const fresh = buildActions(minutes).map(a => {
-			if (!used.has(a.key) || a.key === "EMAIL") { used.add(a.key); return a; }
-			const prefix = a.key.replace(/\d+$/, ""); let n = 1;
-			while (used.has(`${prefix}${n}`)) n++;
-			used.add(`${prefix}${n}`); return { ...a, key: `${prefix}${n}` };
-		});
-		await d.batch([
-			d.prepare("UPDATE meetings SET status='ready', minutes=?, cost=? WHERE id=?").bind(JSON.stringify(minutes), cost, id),
-			d.prepare("DELETE FROM actions WHERE meeting_id=? AND status IN ('pending','skipped')").bind(id),
-			...fresh.map(a => d.prepare(
-				"INSERT OR IGNORE INTO actions (meeting_id, key, type, status, data) VALUES (?, ?, ?, 'pending', ?)")
-				.bind(id, a.key, a.type, JSON.stringify(a.data))),
-		]);
-		return { ok: true, cost, tasks: minutes.action_items.length };
+		const kept = await keptActions(id);
+		const { minutes, cost } = await writeMinutes(env.ANTHROPIC_API_KEY, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(kept));
+		return await storeMinutes(id, minutes, cost, kept);
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
 		await d.prepare("UPDATE meetings SET status='error', error=? WHERE id=?").bind(msg.slice(0, 500), id).run();
 		throw new HttpError(502, `Minutes failed: ${msg}`);
 	}
+}
+
+async function storeMinutes(id: string, minutes: MinutesT, cost: number, kept: { key: string }[]) {
+	const d = await db();
+	const used = new Set(kept.map(k => k.key));
+	const fresh = buildActions(minutes).map(a => {
+		if (!used.has(a.key) || a.key === "EMAIL") { used.add(a.key); return a; }
+		const prefix = a.key.replace(/\d+$/, ""); let n = 1;
+		while (used.has(`${prefix}${n}`)) n++;
+		used.add(`${prefix}${n}`); return { ...a, key: `${prefix}${n}` };
+	});
+	await d.batch([
+		d.prepare("UPDATE meetings SET status='ready', error=NULL, minutes=?, cost=? WHERE id=?").bind(JSON.stringify(minutes), cost, id),
+		d.prepare("DELETE FROM actions WHERE meeting_id=? AND status IN ('pending','skipped')").bind(id),
+		...fresh.map(a => d.prepare(
+			"INSERT OR IGNORE INTO actions (meeting_id, key, type, status, data) VALUES (?, ?, ?, 'pending', ?)")
+			.bind(id, a.key, a.type, JSON.stringify(a.data))),
+	]);
+	return { ok: true, cost, tasks: minutes.action_items.length };
+}
+
+// ---------- Claude Code writes the minutes (MCP) ----------
+export async function minutesQueue(u: User) {
+	return (await listMeetings(u, 50)).filter(m => m.status === "waiting" || m.status === "error")
+		.map(m => ({ id: m.id, title: m.title, date: m.date, status: m.status }));
+}
+export async function getMinutesBrief(u: User, id: string) {
+	const m = await loadMeeting(u, id);
+	const pieces = await transcriptOf(id);
+	if (!pieces.length) throw new HttpError(400, "This meeting has no transcript.");
+	const brief = minutesBrief(org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(await keptActions(id)));
+	return {
+		how: "Follow `system` exactly, read `user` (meeting details and transcript), then call save_minutes with one JSON object that matches `schema`. Work from the transcript only.",
+		system: brief.system, user: brief.user, schema: minutesSchema(),
+	};
+}
+export async function saveMinutes(u: User, id: string, raw: unknown) {
+	if (!u.admin) throw new HttpError(403, "Admins only");
+	await loadMeeting(u, id);
+	const parsed = Minutes.safeParse(typeof raw === "string" ? (() => { try { return JSON.parse(raw); } catch { return null; } })() : raw);
+	if (!parsed.success) throw new HttpError(400, `Minutes don't match the schema: ${parsed.error.issues.slice(0, 5).map(i => `${i.path.join(".")}: ${i.message}`).join("; ")}`);
+	return storeMinutes(id, parsed.data, 0, await keptActions(id));
 }
 
 // Name hints (current leads, students, employers) are pushed from the CRM by an admin; one row, replaced whole.
