@@ -23,6 +23,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS hints (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, updated_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, email TEXT, created_at INTEGER, expires_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS staff_list (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, updated_at INTEGER, updated_by TEXT)`,
 ];
 // Columns added after the first release; existing meetings default to "everyone".
 const MEETING_COLUMNS: Record<string, string> = {
@@ -41,9 +42,18 @@ export async function db() {
 	return env.DB;
 }
 
+// The team list starts as ORG_CONFIG.staff. Once a manager edits it on the Team page it lives in D1 (staff_list),
+// which then wins. loadStaff() runs at the start of every request and sweep so org() stays synchronous.
+let staffOverride: Org["staff"] | null = null;
+export async function loadStaff() {
+	const r = await (await db()).prepare("SELECT data FROM staff_list WHERE id = 1").first<{ data: string }>();
+	try { staffOverride = r ? JSON.parse(r.data) : null; } catch { staffOverride = null; }
+}
 export function org(): Org {
-	try { return JSON.parse(env.ORG_CONFIG); }
-	catch { return { org_name: "Our team", org_description: "a small organization", staff: [], vocabulary: [] }; }
+	let o: Org;
+	try { o = JSON.parse(env.ORG_CONFIG); }
+	catch { o = { org_name: "Our team", org_description: "a small organization", staff: [], vocabulary: [] }; }
+	return staffOverride ? { ...o, staff: staffOverride } : o;
 }
 
 // ---------- access ----------
@@ -380,6 +390,64 @@ export function staffList() {
 	return org().staff.map(s => ({ name: s.name, role: s.role, email: s.email || "", sees_all: s.access === "all" }));
 }
 
+// ---------- team list (managers with full access only) ----------
+type Staff = Org["staff"][number];
+const lower = (e?: string) => (e || "").trim().toLowerCase();
+function needAdmin(u: User) { if (!u.admin) throw new HttpError(403, "Only managers who see every meeting can change the team list."); }
+export function teamList(u: User) {
+	needAdmin(u);
+	return org().staff.map(s => ({ name: s.name, role: s.role, email: s.email || "", aliases: s.aliases || [],
+		sees_all: s.access === "all", sheet_tab: s.sheet_tab || "" }));
+}
+async function writeStaff(u: User, staff: Staff[]) {
+	if (!staff.some(s => s.access === "all" && s.email)) throw new HttpError(400, "Keep at least one person who sees every meeting.");
+	await (await db()).prepare("INSERT OR REPLACE INTO staff_list (id, data, updated_at, updated_by) VALUES (1, ?, ?, ?)")
+		.bind(JSON.stringify(staff), Date.now(), u.email).run();
+	staffOverride = staff;
+	return teamList(u);
+}
+// Add someone, or change an existing person (found by original_email, else email). The name can't change once
+// added: tasks point at owners by name. To fix a name, remove the person and add them again.
+export async function saveStaff(u: User, b: Record<string, unknown>) {
+	needAdmin(u);
+	const cut = (v: unknown, n = 80) => typeof v === "string" ? v.replace(/\s+/g, " ").trim().slice(0, n) : "";
+	const original = lower(cut(b.original_email, 120));
+	const email = lower(cut(b.email, 120)) || original; // changing someone without a new email keeps theirs
+	if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new HttpError(400, "Enter a valid email. It must be the one they sign in to Zoho with.");
+	const staff = [...org().staff];
+	const i = staff.findIndex(s => lower(s.email) === (original || email));
+	const name = i >= 0 ? staff[i].name : cut(b.name);
+	if (!name || !/\s/.test(name)) throw new HttpError(400, "Enter their full name (first and last).");
+	if (staff.some((s, j) => j !== i && s.name.toLowerCase() === name.toLowerCase())) throw new HttpError(400, `${name} is already on the team.`);
+	if (staff.some((s, j) => j !== i && lower(s.email) === email)) throw new HttpError(400, `${email} is already on the team.`);
+	// When changing someone, a field left out keeps its current value.
+	const was = i >= 0 ? staff[i] : undefined, given = (k: string) => b[k] !== undefined && b[k] !== null;
+	const rawAliases = !given("aliases") ? was?.aliases || [] : Array.isArray(b.aliases) ? b.aliases : String(b.aliases).split(",");
+	const aliases = [...new Set(rawAliases.map(a => cut(a, 40)).filter(Boolean))].slice(0, 10);
+	const all = given("sees_all") || given("access") ? b.sees_all === true || b.access === "all" : was?.access === "all";
+	if (i >= 0 && lower(staff[i].email) === u.email && staff[i].access === "all" && !all)
+		throw new HttpError(400, "You can't take away your own full access. Ask another manager.");
+	const sheet_tab = (given("sheet_tab") ? cut(b.sheet_tab, 31) : was?.sheet_tab || "").replace(/[\\/?*:[\]]/g, "");
+	const entry: Staff = { name, role: (given("role") ? cut(b.role) : was?.role) || "Staff", ...(aliases.length ? { aliases } : {}), email,
+		...(all ? { access: "all" as const } : {}), ...(sheet_tab ? { sheet_tab } : {}) };
+	if (i >= 0) staff[i] = entry; else staff.push(entry);
+	const out = await writeStaff(u, staff);
+	// A changed email signs the old address out everywhere.
+	if (i >= 0 && original && original !== email)
+		await (await db()).prepare("DELETE FROM sessions WHERE email = ?").bind(original).run();
+	return out;
+}
+export async function removeStaff(u: User, emailIn: string) {
+	needAdmin(u);
+	const email = lower(emailIn);
+	if (email === u.email) throw new HttpError(400, "You can't remove yourself. Ask another manager.");
+	const staff = org().staff;
+	if (!staff.some(s => lower(s.email) === email)) throw new HttpError(404, `${email} isn't on the team.`);
+	const out = await writeStaff(u, staff.filter(s => lower(s.email) !== email));
+	await (await db()).prepare("DELETE FROM sessions WHERE email = ?").bind(email).run(); // signs them out everywhere, desktop app too
+	return out;
+}
+
 // ---------- router ----------
 async function api(req: Request, u: User, p: string) {
 	const body = async () => req.json<Record<string, unknown>>().catch(() => ({} as Record<string, unknown>));
@@ -396,6 +464,9 @@ async function api(req: Request, u: User, p: string) {
 	if (p === "/api/meetings" && req.method === "POST") return json(await createMeeting(u, await body()));
 	if (p === "/api/actions/approved" && req.method === "GET") return json(await approvedActions(u));
 	if (p === "/api/my-tasks" && req.method === "GET") return json(await myTasks(u));
+	if (p === "/api/staff" && req.method === "GET") return json(teamList(u));
+	if (p === "/api/staff" && req.method === "POST") return json(await saveStaff(u, await body()));
+	if ((m = p.match(/^\/api\/staff\/([^/]+)$/)) && req.method === "DELETE") return json(await removeStaff(u, decodeURIComponent(m[1])));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)$/))) {
 		if (req.method === "GET") return json(await getMeeting(u, m[1]));
 		if (req.method === "PATCH") return json(await updateMeeting(u, m[1], await body()));
@@ -421,6 +492,7 @@ async function finishStale() {
 }
 
 export async function runSweep() {
+	await loadStaff();
 	const auto_finished = await finishStale();
 	return { ...(await sweep(await db(), org())), auto_finished };
 }
@@ -443,6 +515,7 @@ async function handle(req: Request) {
 			if (p === "/" || p === "/index.html")
 				return new Response(page, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
 			if (p === "/auth/login") return login(req);
+			if (p.startsWith("/auth/") || p === "/mcp" || p.startsWith("/api/")) await loadStaff();
 			if (p === "/auth/callback") return callback(req, await db(), org());
 			if (p === "/auth/logout") return logout(req, await db());
 			if (p === "/auth/desktop") return desktopHandoff(req, await db(), org());

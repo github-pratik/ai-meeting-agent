@@ -5,7 +5,7 @@
 import type { User } from "./auth";
 import {
 	HttpError, approvedActions, runSweep, deleteMeeting, finish, getHints, getMeeting, listMeetings, putHints,
-	setAccess, staffList, updateAction, updateMeeting, db,
+	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff,
 } from "./index";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -85,9 +85,24 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "list_staff", annotations: { readOnlyHint: true },
-		description: "Staff who can sign in: name, role, Zoho email, and whether they see every meeting.",
+		description: "Staff who can sign in: name, role, Zoho email, nicknames, Time Task Plan tab, and whether they see every meeting.",
 		inputSchema: { type: "object", properties: {} },
-		run: async () => staffList(),
+		run: async u => u.admin ? teamList(u) : staffList(),
+	},
+	{
+		name: "save_staff",
+		description: "Add a staff member to the team list, or change one (match by original_email, else email). The name can't be changed once added. email must be the one they sign in to Zoho with. sees_all = they see every meeting and can manage the team. sheet_tab = their tab in the Time Task Plan workbook (empty = no sheet sync). Confirm with the user first.",
+		inputSchema: { type: "object", required: ["email"], properties: {
+			name: str("Full name, first and last (only when adding)"), email: str("Zoho sign-in email"), role: str("Job title"),
+			aliases: { type: "array", items: { type: "string" }, description: "Nicknames and likely mis-hearings, e.g. ['Lily']" },
+			sees_all: { type: "boolean" }, sheet_tab: str("Time Task Plan tab name"), original_email: str("Current email, when changing it") } },
+		run: (u, a) => saveStaff(u, a),
+	},
+	{
+		name: "remove_staff", annotations: { destructiveHint: true },
+		description: "Remove a staff member from the team list. They are signed out everywhere and can't sign in again; their past tasks and meetings stay. Confirm with the user first.",
+		inputSchema: { type: "object", required: ["email"], properties: { email: str("Their email") } },
+		run: (u, a) => removeStaff(u, a.email),
 	},
 	{
 		name: "get_name_hints", annotations: { readOnlyHint: true },
