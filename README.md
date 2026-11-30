@@ -105,7 +105,10 @@ A proposed task isn't anyone's job until its owner accepts it.
   default, for staff meetings) or only the people they pick (1:1s, small meetings). Leadership can always see
   everything. The server enforces it on every request; a hidden meeting looks the same as one that doesn't exist.
 - **Sign in with the work account.** Staff sign in with Zoho (OpenID Connect, PKCE). Only emails on the staff list
-  get in, and removing someone from the list signs them out everywhere.
+  get in, and removing someone from the list signs them out everywhere. Managers (`"access": "all"`) add, change and
+  remove people on the **Team** page, so a new hire doesn't need a redeploy. Someone with no Zoho account gets a
+  **one-time sign-in link** from that page: it works once, expires in 7 days and gives a 30-day session. Opening it
+  only shows a button; the button uses it, so email and chat link previews can't burn the link.
 - **Org details are secrets, not code.** Staff names and emails, the admin key and API keys are deployment secrets.
   This public repo uses a fictional school.
 
@@ -183,7 +186,9 @@ and/or the `MS_*` keys (Entra app with Application permission `Sites.Selected`, 
 
 Staff sign in with Zoho. Register a **server-based** client at https://api-console.zoho.com with redirect URI
 `https://<your-worker>/auth/callback` and put its id and secret in `.env.secrets.json`. Each staff entry in
-`ORG_CONFIG` needs the `email` they sign in with; `"access": "all"` lets someone see every meeting.
+`ORG_CONFIG` needs the `email` they sign in with; `"access": "all"` lets someone see every meeting. `ORG_CONFIG.staff`
+is only the starting list: once a manager saves a change on the Team page (or with the `save_staff` / `remove_staff`
+MCP tools), the list lives in D1 and wins over the secret.
 
 **MCP server.** The Worker also serves a remote MCP endpoint at `/mcp` (Streamable HTTP, stateless) for Claude Code:
 

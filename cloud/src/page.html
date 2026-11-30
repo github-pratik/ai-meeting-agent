@@ -8,6 +8,7 @@
 :root { --maroon:#92302C; --maroon-dark:#74241f; --gold:#DCA235; --gold-text:#9a6a10; --ink:#1A1918; --bg:#F7F6F4;
   --line:#e4e0da; --muted:#6b6661; --ok:#2f7a45; --ok-bg:#e8f3ec; --warn-bg:#fbf3e2; --skip:#efedea; color-scheme: light; }
 * { box-sizing: border-box; min-width: 0; }
+[hidden] { display: none !important; }
 html, body { overflow-x: hidden; }
 body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
 a { color: var(--maroon); }
@@ -83,7 +84,7 @@ ul.clean { margin: 0; padding-left: 18px; } ul.clean li { margin: 3px 0; }
 </head>
 <body>
 <header><div class="wrap"><a href="#/" class="brand" style="text-decoration:none" id="brand">Meeting Agent</a>
-  <nav><span class="small muted clip" id="me" style="align-self:center;max-width:110px"></span><a class="btn plain sm" href="#/mine">My tasks</a><a class="btn plain sm" href="#/">Meetings</a><a class="btn sm" href="#/new">+ New</a></nav></div></header>
+  <nav><span class="small muted clip" id="me" style="align-self:center;max-width:110px"></span><a class="btn plain sm" href="#/team" id="teamlink" hidden>Team</a><a class="btn plain sm" href="#/mine">My tasks</a><a class="btn plain sm" href="#/">Meetings</a><a class="btn sm" href="#/new">+ New</a></nav></div></header>
 <div class="stripe"></div>
 <main><div class="wrap" id="app"></div></main>
 <script>
@@ -116,7 +117,8 @@ function signIn() {
   document.getElementById('me').textContent = '';
   $app.innerHTML = `<div class="card" style="max-width:420px;margin:40px auto;text-align:center">
     <h2>Sign in</h2><p class="muted small" style="margin-top:0">Use your work Zoho account (the one you use for Zoho CRM). This device stays signed in for 30 days.</p>
-    <a class="btn big" href="/auth/login" style="margin:6px 0 4px">Sign in with Zoho</a></div>`;
+    <a class="btn big" href="/auth/login" style="margin:6px 0 4px">Sign in with Zoho</a>
+    <p class="muted small" style="margin:10px 0 0">No Zoho account? Ask a manager for a one-time sign-in link.</p></div>`;
 }
 
 window.addEventListener('hashchange', route);
@@ -126,7 +128,9 @@ if (/^#code=/.test(location.hash)) history.replaceState(null, '', location.pathn
 function route() {
   document.getElementById('brand').textContent = INFO.org_name ? `${INFO.org_name} · Meetings` : 'Meeting Agent';
   if (INFO.me) document.getElementById('me').innerHTML = `${esc(first(INFO.me.name))} · <a href="/auth/logout">Sign out</a>`;
+  document.getElementById('teamlink').hidden = !INFO.me?.admin;
   const h = location.hash.slice(1) || '/';
+  if (h === '/team') return viewTeam();
   if (h === '/new') return viewNew();
   if (h === '/mine') return viewMine();
   const m = h.match(/^\/m\/(.+)$/);
@@ -243,6 +247,90 @@ function wireActionButtons(root, encOf, again) {
     try { await post(`/api/meetings/${encOf(row)}/actions/${encodeURIComponent(row.dataset.key)}`, {status: b.dataset.set}); }
     catch (err) { alert(err.message); }
     again(); setTimeout(again, 4000); });   // the sync runs in the background; refresh to show its result
+}
+
+/* ---------- team list: managers who see every meeting can add, change and remove people ---------- */
+async function viewTeam() {
+  if (!INFO.me?.admin) { $app.innerHTML = '<div class="empty">Only managers who see every meeting can change the team list.</div>'; return; }
+  const list = await api('/api/staff');
+  $app.innerHTML = `<p class="eyebrow">${esc(INFO.org_name)}</p>
+    <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h1 style="flex:1">Team</h1><button class="btn" id="add">+ Add person</button></div>
+    <p class="muted small" style="margin:4px 0 12px">Everyone here can sign in with their Zoho account (or a one-time sign-in link if they have none) and be picked as an attendee or task owner.
+      Removing someone signs them out everywhere. Their past meetings and tasks stay.</p>
+    <div class="card" style="padding:4px 14px">${list.map(p => `
+      <div class="mrow" data-email="${esc(p.email)}" style="flex-wrap:wrap">
+        <div style="flex:1 1 220px"><b>${esc(p.name)}</b>${p.email === INFO.me.email ? ' <span class="small muted">(you)</span>' : ''}
+          ${p.sees_all ? ' <span class="pill approved" title="Sees every meeting and can manage the team">Manager</span>' : ''}
+          <div class="small muted clip">${esc(p.role)} · ${esc(p.email)}</div>
+          <div class="small muted">${p.sheet_tab ? `Time Task Plan tab: ${esc(p.sheet_tab)}` : 'No Time Task Plan tab'}${p.aliases.length ? ` · Also called ${esc(p.aliases.join(', '))}` : ''}</div></div>
+        <div style="display:flex;gap:4px;flex:none">${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-link title="For staff without a Zoho account">Sign-in link</button>'}<button class="btn plain sm" data-edit>Edit</button>
+          ${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-remove>Remove</button>'}</div></div>`).join('')}</div>`;
+  const after = async () => { INFO = await api('/api/me'); viewTeam(); };
+  $app.querySelector('#add').onclick = async () => { if (await staffModal(null)) after(); };
+  $app.querySelectorAll('[data-email]').forEach(row => {
+    const p = list.find(x => x.email === row.dataset.email);
+    row.querySelector('[data-edit]').onclick = async () => { if (await staffModal(p)) after(); };
+    const ln = row.querySelector('[data-link]');
+    if (ln) ln.onclick = async () => {
+      if (!confirm(`Make a one-time sign-in link for ${p.name}?\n\nUse this if they don't have a Zoho account. Any older link for them stops working.`)) return;
+      try { linkModal(await post(`/api/staff/${encodeURIComponent(p.email)}/link`, {})); } catch (e) { alert(e.message); }
+    };
+    const rm = row.querySelector('[data-remove]');
+    if (rm) rm.onclick = async () => {
+      if (!confirm(`Remove ${p.name} from the team?\n\nThey'll be signed out and can't sign in. Their past meetings and tasks stay.`)) return;
+      try { await api(`/api/staff/${encodeURIComponent(p.email)}`, {method: 'DELETE'}); after(); } catch (e) { alert(e.message); }
+    };
+  });
+}
+function linkModal(l) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="lt"><h2 id="lt">Sign-in link for ${esc(l.name)}</h2>
+    <p class="small" style="margin-top:0">Send this to ${esc(first(l.name))} only (text or email). It works <b>once</b>, expires in ${l.days} days,
+      and keeps their device signed in for 30 days. When that runs out, make a new link.</p>
+    <input type="text" id="lurl" readonly value="${esc(l.url)}" style="font-size:13px">
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      <button class="btn plain" id="lclose">Close</button><button class="btn" id="lcopy">Copy link</button></div></div>`;
+  document.body.appendChild(bg);
+  const input = bg.querySelector('#lurl'); input.focus(); input.select();
+  bg.querySelector('#lcopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(l.url); } catch { input.select(); document.execCommand('copy'); }
+    bg.querySelector('#lcopy').textContent = 'Copied ✓';
+  };
+  bg.querySelector('#lclose').onclick = () => bg.remove();
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
+}
+function staffModal(p) {
+  return new Promise(resolve => {
+    const bg = document.createElement('div'); bg.className = 'modal-bg';
+    bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="st"><h2 id="st">${p ? `Edit ${esc(p.name)}` : 'Add a person'}</h2>
+      ${p ? '' : `<label for="sname">Full name</label><input type="text" id="sname" placeholder="First Last" autocomplete="off">`}
+      <label for="semail">Zoho sign-in email</label><input type="text" id="semail" inputmode="email" autocomplete="off" value="${esc(p?.email || '')}" placeholder="name@company.com">
+      <label for="srole">Job title</label><input type="text" id="srole" value="${esc(p?.role || '')}" placeholder="Office Manager">
+      <label for="salias">Also called <span style="text-transform:none;letter-spacing:0">(nicknames, comma separated)</span></label>
+      <input type="text" id="salias" value="${esc((p?.aliases || []).join(', '))}" placeholder="Lily">
+      <label for="stab">Time Task Plan tab <span style="text-transform:none;letter-spacing:0">(leave empty for none)</span></label>
+      <input type="text" id="stab" value="${esc(p?.sheet_tab || '')}" placeholder="Must match the tab name exactly">
+      <label class="choice"><input type="checkbox" id="sall" ${p?.sees_all ? 'checked' : ''}>
+        <span><b>Manager</b><span class="small muted">Sees every meeting, including private ones, and can change this team list.</span></span></label>
+      ${p ? '<p class="small muted" style="margin:6px 0 0">To fix a name, remove the person and add them again.</p>' : ''}
+      <p class="err small" id="serr"></p>
+      <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:8px">
+        <button class="btn plain" id="scancel">Cancel</button><button class="btn" id="sok">${p ? 'Save' : 'Add'}</button></div></div>`;
+    document.body.appendChild(bg);
+    const v = id => bg.querySelector('#' + id)?.value.trim() || '';
+    const close = val => { bg.remove(); resolve(val); };
+    bg.querySelector('#scancel').onclick = () => close(false);
+    bg.onclick = e => { if (e.target === bg) close(false); };
+    bg.querySelector('#sok').onclick = async () => {
+      const b = bg.querySelector('#sok'); b.disabled = true;
+      try {
+        await post('/api/staff', {name: v('sname'), email: v('semail'), original_email: p?.email || '', role: v('srole'),
+          aliases: v('salias'), sheet_tab: v('stab'), sees_all: bg.querySelector('#sall').checked});
+        close(true);
+      } catch (e) { bg.querySelector('#serr').textContent = e.message; b.disabled = false; }
+    };
+    (bg.querySelector('#sname') || bg.querySelector('#semail')).focus();
+  });
 }
 
 /* ---------- my tasks ---------- */
