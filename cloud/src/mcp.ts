@@ -5,7 +5,7 @@
 import type { User } from "./auth";
 import {
 	HttpError, approvedActions, runSweep, deleteMeeting, finish, getHints, getMeeting, listMeetings, putHints,
-	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff,
+	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff, staffSignLink, appOrigin,
 } from "./index";
 
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
@@ -103,6 +103,12 @@ const TOOLS: Tool[] = [
 		description: "Remove a staff member from the team list. They are signed out everywhere and can't sign in again; their past tasks and meetings stay. Confirm with the user first.",
 		inputSchema: { type: "object", required: ["email"], properties: { email: str("Their email") } },
 		run: (u, a) => removeStaff(u, a.email),
+	},
+	{
+		name: "make_sign_in_link",
+		description: "Make a one-time sign-in link for a staff member who has no Zoho account. Works once, expires in 7 days, replaces any older link for them, and gives a 30-day session. Send it to that person only.",
+		inputSchema: { type: "object", required: ["email"], properties: { email: str("Their email on the team list") } },
+		run: (u, a) => staffSignLink(u, a.email, appOrigin()),
 	},
 	{
 		name: "get_name_hints", annotations: { readOnlyHint: true },

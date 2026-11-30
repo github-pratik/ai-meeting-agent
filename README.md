@@ -106,7 +106,9 @@ A proposed task isn't anyone's job until its owner accepts it.
   everything. The server enforces it on every request; a hidden meeting looks the same as one that doesn't exist.
 - **Sign in with the work account.** Staff sign in with Zoho (OpenID Connect, PKCE). Only emails on the staff list
   get in, and removing someone from the list signs them out everywhere. Managers (`"access": "all"`) add, change and
-  remove people on the **Team** page, so a new hire doesn't need a redeploy.
+  remove people on the **Team** page, so a new hire doesn't need a redeploy. Someone with no Zoho account gets a
+  **one-time sign-in link** from that page: it works once, expires in 7 days and gives a 30-day session. Opening it
+  only shows a button; the button uses it, so email and chat link previews can't burn the link.
 - **Org details are secrets, not code.** Staff names and emails, the admin key and API keys are deployment secrets.
   This public repo uses a fictional school.
 

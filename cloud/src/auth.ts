@@ -1,5 +1,6 @@
-// Zoho sign-in (OpenID Connect) and per-person sessions.
-// Staff sign in with their Zoho account; the email must be on the staff list in ORG_CONFIG.
+// Zoho sign-in (OpenID Connect), one-time sign-in links, and per-person sessions.
+// Staff sign in with their Zoho account; the email must be on the team list. Staff without a Zoho account get a
+// one-time link from a manager (Team page) instead.
 // Scripts and the MCP endpoint use a separate admin key instead (x-admin-key header).
 import { env } from "cloudflare:workers";
 import type { Org } from "./minutes";
@@ -147,4 +148,48 @@ export async function desktopLogout(req: Request, db: D1Database) {
 	const bearer = (req.headers.get("authorization") || "").match(/^Bearer\s+(.+)$/i)?.[1] || "";
 	if (bearer) await db.prepare("DELETE FROM sessions WHERE token_hash = ?").bind(await sha256(bearer)).run();
 	return Response.json({ ok: true });
+}
+
+// One-time sign-in links, for staff who have no Zoho account. A manager makes one on the Team page and sends it.
+// The link works once, expires after LINK_DAYS, and gives a normal 30-day session. Opening it shows a button
+// first (GET), and only the button (POST) uses it, so email and chat link previews can't burn it.
+const LINK_DAYS = 7;
+export async function makeSignLink(db: D1Database, origin: string, email: string, by: string) {
+	const token = randomToken();
+	await db.batch([
+		db.prepare("DELETE FROM sign_links WHERE email = ? OR expires_at < ?").bind(email, Date.now()), // newest link only
+		db.prepare("INSERT INTO sign_links (token_hash, email, created_by, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+			.bind(await sha256(token), email, by, Date.now(), Date.now() + LINK_DAYS * 864e5),
+	]);
+	return { url: `${origin}/auth/link?t=${token}`, expires_at: new Date(Date.now() + LINK_DAYS * 864e5).toISOString(), days: LINK_DAYS };
+}
+
+export async function signLink(req: Request, db: D1Database, org: Org) {
+	const url = new URL(req.url);
+	const token = req.method === "POST" ? String((await req.formData().catch(() => null))?.get("t") || "") : url.searchParams.get("t") || "";
+	const bad = (msg: string) => html(`<h2 style="margin:0 0 8px">Sign-in link</h2><p>${msg}</p>
+		<p>Ask a manager for a new link, or <a href="/auth/login">sign in with Zoho</a>.</p>`, 400, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+	if (!/^[\w-]{20,64}$/.test(token)) return bad("This link is incomplete. Copy the whole link.");
+	const row = await db.prepare("SELECT email, expires_at FROM sign_links WHERE token_hash = ?").bind(await sha256(token))
+		.first<{ email: string; expires_at: number }>();
+	if (!row) return bad("This link was already used, or a newer one replaced it.");
+	if (row.expires_at < Date.now()) return bad("This link has expired.");
+	const s = staffByEmail(org, row.email);
+	if (!s) return bad("This person isn't on the team list any more.");
+	const safe = (v: string) => v.replace(/[<>&"]/g, "");
+	if (req.method !== "POST") return html(`<h2 style="margin:0 0 8px">Hi ${safe(s.name.split(" ")[0])}</h2>
+		<p>Sign in to ${safe(org.org_name)} Meetings as <b>${safe(s.name)}</b>. This device stays signed in for ${SESSION_DAYS} days.</p>
+		<form method="post" action="/auth/link"><input type="hidden" name="t" value="${token}">
+		<button style="background:#92302C;color:#fff;border:0;padding:10px 18px;border-radius:6px;font-weight:700;font-size:16px;cursor:pointer">Sign in</button></form>
+		<p style="color:#6b6661;font-size:13px">The link works once. Not ${safe(s.name.split(" ")[0])}? Close this page.</p>`,
+		200, { "cache-control": "no-store", "referrer-policy": "no-referrer" });
+	// Use it: delete first so two quick clicks can't both get in.
+	const del = await db.prepare("DELETE FROM sign_links WHERE token_hash = ?").bind(await sha256(token)).run();
+	if (!del.meta.changes) return bad("This link was already used.");
+	const session = randomToken();
+	await db.prepare("INSERT INTO sessions (token_hash, email, created_at, expires_at) VALUES (?, ?, ?, ?)")
+		.bind(await sha256(session), row.email.toLowerCase(), Date.now(), Date.now() + SESSION_DAYS * 864e5).run();
+	const h = new Headers({ location: "/#/", "referrer-policy": "no-referrer" });
+	h.append("set-cookie", setCookie("ma_session", session, SESSION_DAYS * 86400));
+	return new Response(null, { status: 302, headers: h });
 }

@@ -117,7 +117,8 @@ function signIn() {
   document.getElementById('me').textContent = '';
   $app.innerHTML = `<div class="card" style="max-width:420px;margin:40px auto;text-align:center">
     <h2>Sign in</h2><p class="muted small" style="margin-top:0">Use your work Zoho account (the one you use for Zoho CRM). This device stays signed in for 30 days.</p>
-    <a class="btn big" href="/auth/login" style="margin:6px 0 4px">Sign in with Zoho</a></div>`;
+    <a class="btn big" href="/auth/login" style="margin:6px 0 4px">Sign in with Zoho</a>
+    <p class="muted small" style="margin:10px 0 0">No Zoho account? Ask a manager for a one-time sign-in link.</p></div>`;
 }
 
 window.addEventListener('hashchange', route);
@@ -254,7 +255,7 @@ async function viewTeam() {
   const list = await api('/api/staff');
   $app.innerHTML = `<p class="eyebrow">${esc(INFO.org_name)}</p>
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h1 style="flex:1">Team</h1><button class="btn" id="add">+ Add person</button></div>
-    <p class="muted small" style="margin:4px 0 12px">Everyone here can sign in with their Zoho account and be picked as an attendee or task owner.
+    <p class="muted small" style="margin:4px 0 12px">Everyone here can sign in with their Zoho account (or a one-time sign-in link if they have none) and be picked as an attendee or task owner.
       Removing someone signs them out everywhere. Their past meetings and tasks stay.</p>
     <div class="card" style="padding:4px 14px">${list.map(p => `
       <div class="mrow" data-email="${esc(p.email)}" style="flex-wrap:wrap">
@@ -262,19 +263,41 @@ async function viewTeam() {
           ${p.sees_all ? ' <span class="pill approved" title="Sees every meeting and can manage the team">Manager</span>' : ''}
           <div class="small muted clip">${esc(p.role)} · ${esc(p.email)}</div>
           <div class="small muted">${p.sheet_tab ? `Time Task Plan tab: ${esc(p.sheet_tab)}` : 'No Time Task Plan tab'}${p.aliases.length ? ` · Also called ${esc(p.aliases.join(', '))}` : ''}</div></div>
-        <div style="display:flex;gap:4px;flex:none"><button class="btn plain sm" data-edit>Edit</button>
+        <div style="display:flex;gap:4px;flex:none">${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-link title="For staff without a Zoho account">Sign-in link</button>'}<button class="btn plain sm" data-edit>Edit</button>
           ${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-remove>Remove</button>'}</div></div>`).join('')}</div>`;
   const after = async () => { INFO = await api('/api/me'); viewTeam(); };
   $app.querySelector('#add').onclick = async () => { if (await staffModal(null)) after(); };
   $app.querySelectorAll('[data-email]').forEach(row => {
     const p = list.find(x => x.email === row.dataset.email);
     row.querySelector('[data-edit]').onclick = async () => { if (await staffModal(p)) after(); };
+    const ln = row.querySelector('[data-link]');
+    if (ln) ln.onclick = async () => {
+      if (!confirm(`Make a one-time sign-in link for ${p.name}?\n\nUse this if they don't have a Zoho account. Any older link for them stops working.`)) return;
+      try { linkModal(await post(`/api/staff/${encodeURIComponent(p.email)}/link`, {})); } catch (e) { alert(e.message); }
+    };
     const rm = row.querySelector('[data-remove]');
     if (rm) rm.onclick = async () => {
       if (!confirm(`Remove ${p.name} from the team?\n\nThey'll be signed out and can't sign in. Their past meetings and tasks stay.`)) return;
       try { await api(`/api/staff/${encodeURIComponent(p.email)}`, {method: 'DELETE'}); after(); } catch (e) { alert(e.message); }
     };
   });
+}
+function linkModal(l) {
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="lt"><h2 id="lt">Sign-in link for ${esc(l.name)}</h2>
+    <p class="small" style="margin-top:0">Send this to ${esc(first(l.name))} only (text or email). It works <b>once</b>, expires in ${l.days} days,
+      and keeps their device signed in for 30 days. When that runs out, make a new link.</p>
+    <input type="text" id="lurl" readonly value="${esc(l.url)}" style="font-size:13px">
+    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:12px">
+      <button class="btn plain" id="lclose">Close</button><button class="btn" id="lcopy">Copy link</button></div></div>`;
+  document.body.appendChild(bg);
+  const input = bg.querySelector('#lurl'); input.focus(); input.select();
+  bg.querySelector('#lcopy').onclick = async () => {
+    try { await navigator.clipboard.writeText(l.url); } catch { input.select(); document.execCommand('copy'); }
+    bg.querySelector('#lcopy').textContent = 'Copied ✓';
+  };
+  bg.querySelector('#lclose').onclick = () => bg.remove();
+  bg.onclick = e => { if (e.target === bg) bg.remove(); };
 }
 function staffModal(p) {
   return new Promise(resolve => {

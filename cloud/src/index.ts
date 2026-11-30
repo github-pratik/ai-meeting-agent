@@ -2,7 +2,7 @@
 import { env } from "cloudflare:workers";
 import page from "./page.html?raw";
 import { writeMinutes, type Hints, type MinutesT, type Org } from "./minutes";
-import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, staffByEmail, type User } from "./auth";
+import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, makeSignLink, signLink, staffByEmail, type User } from "./auth";
 import { handleMcp } from "./mcp";
 import { sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
 
@@ -23,6 +23,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS hints (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, updated_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS sessions (token_hash TEXT PRIMARY KEY, email TEXT, created_at INTEGER, expires_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)`,
+	`CREATE TABLE IF NOT EXISTS sign_links (token_hash TEXT PRIMARY KEY, email TEXT, created_by TEXT, created_at INTEGER, expires_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS staff_list (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, updated_at INTEGER, updated_by TEXT)`,
 ];
 // Columns added after the first release; existing meetings default to "everyone".
@@ -391,6 +392,7 @@ export function staffList() {
 }
 
 // ---------- team list (managers with full access only) ----------
+export const appOrigin = (req?: Request) => (env.APP_URL || (req ? new URL(req.url).origin : "")).replace(/\/+$/, "");
 type Staff = Org["staff"][number];
 const lower = (e?: string) => (e || "").trim().toLowerCase();
 function needAdmin(u: User) { if (!u.admin) throw new HttpError(403, "Only managers who see every meeting can change the team list."); }
@@ -444,8 +446,16 @@ export async function removeStaff(u: User, emailIn: string) {
 	const staff = org().staff;
 	if (!staff.some(s => lower(s.email) === email)) throw new HttpError(404, `${email} isn't on the team.`);
 	const out = await writeStaff(u, staff.filter(s => lower(s.email) !== email));
-	await (await db()).prepare("DELETE FROM sessions WHERE email = ?").bind(email).run(); // signs them out everywhere, desktop app too
+	const d = await db(); // signs them out everywhere, desktop app too, and cancels any sign-in link
+	await d.batch([d.prepare("DELETE FROM sessions WHERE email = ?").bind(email), d.prepare("DELETE FROM sign_links WHERE email = ?").bind(email)]);
 	return out;
+}
+// A one-time sign-in link for someone on the team (for staff without a Zoho account). Replaces any older link.
+export async function staffSignLink(u: User, emailIn: string, origin: string) {
+	needAdmin(u);
+	const s = staffByEmail(org(), emailIn);
+	if (!s?.email) throw new HttpError(404, `${emailIn} isn't on the team.`);
+	return { name: s.name, email: s.email, ...(await makeSignLink(await db(), origin, s.email.toLowerCase(), u.email)) };
 }
 
 // ---------- router ----------
@@ -466,6 +476,8 @@ async function api(req: Request, u: User, p: string) {
 	if (p === "/api/my-tasks" && req.method === "GET") return json(await myTasks(u));
 	if (p === "/api/staff" && req.method === "GET") return json(teamList(u));
 	if (p === "/api/staff" && req.method === "POST") return json(await saveStaff(u, await body()));
+	if ((m = p.match(/^\/api\/staff\/([^/]+)\/link$/)) && req.method === "POST")
+		return json(await staffSignLink(u, decodeURIComponent(m[1]), appOrigin(req)));
 	if ((m = p.match(/^\/api\/staff\/([^/]+)$/)) && req.method === "DELETE") return json(await removeStaff(u, decodeURIComponent(m[1])));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)$/))) {
 		if (req.method === "GET") return json(await getMeeting(u, m[1]));
@@ -518,6 +530,7 @@ async function handle(req: Request) {
 			if (p.startsWith("/auth/") || p === "/mcp" || p.startsWith("/api/")) await loadStaff();
 			if (p === "/auth/callback") return callback(req, await db(), org());
 			if (p === "/auth/logout") return logout(req, await db());
+			if (p === "/auth/link") return signLink(req, await db(), org());
 			if (p === "/auth/desktop") return desktopHandoff(req, await db(), org());
 			if (p === "/api/desktop/logout" && req.method === "POST") return desktopLogout(req, await db());
 			if (p !== "/mcp" && !p.startsWith("/api/")) return new Response("Not found", { status: 404 });
