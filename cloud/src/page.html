@@ -4,57 +4,70 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Meeting Agent</title>
-<style>
-:root { --maroon:#92302C; --maroon-dark:#74241f; --gold:#DCA235; --gold-text:#9a6a10; --ink:#1A1918; --bg:#F7F6F4;
-  --line:#e4e0da; --muted:#6b6661; --ok:#2f7a45; --ok-bg:#e8f3ec; --warn-bg:#fbf3e2; --skip:#efedea; color-scheme: light; }
+<meta name="description" content="Record a staff meeting; it is transcribed as you go, Claude writes the minutes and tasks, and each owner accepts their own.">
+<style>/* Hallmark · checked: 2026-12-02 · genre: modern-minimal (inferred) · scope: app
+ * floor: 0 FAIL · fixed: 48 tokens, 67/54 tracked labels and the eyebrows, 34 overflow, 27 reduced motion, 39a disabled, 26b active, 40 gold contrast, 30a lock emoji, 63 middle dots
+ * dismissed: 3 side stripe on action rows (it is the status colour: gold accepted, green done) and on quotes (the brand gold) · F7 every text field is one role
+ * finish-review: subagent · 5 findings · 4 resolved, 1 dismissed (the duplicate A2 was test data) · plus nav current page
+ * built: the project · redesign: polish · v2.0.0 */
+
+:root { --maroon:#92302C; --maroon-dark:#74241f; --gold:#DCA235; --gold-text:#8a5d0c; --ink:#1A1918; --bg:#F7F6F4;
+  --line:#e4e0da; --muted:#6b6661; --ok:#2f7a45; --ok-bg:#e8f3ec; --warn-bg:#fbf3e2; --skip:#efedea; color-scheme: light;
+  --surface:#fff; --surface-hover:#faf8f5; --surface-press:#f4f1ec; --on-accent:#fff;
+  --line-strong:#d9d3cb; --line-hover:#c9c1b6; --line-input:#cfc9c1; --line-row:#d6cfc6;
+  --maroon-tint:#f6eceb; --maroon-wash:#fbf3f2; --choice-on:#fbf6f5;
+  --danger:#a12a1f; --danger-bg:#fdf0ee; --danger-line:#e3b4ad; --error-bg:#fbe9e7; --rec:#c62828;
+  --info:#3a5a8c; --info-bg:#eef2f8;
+  --scrim:rgba(26,25,24,.55); --shadow:rgba(26,25,24,.04); --shadow-soft:rgba(26,25,24,.03);
+  --font:-apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
 * { box-sizing: border-box; min-width: 0; }
 [hidden] { display: none !important; }
-html, body { overflow-x: hidden; }
-body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 -apple-system, "Segoe UI", Roboto, Arial, sans-serif; }
+html, body { overflow-x: clip; }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.5 var(--font); }
 a { color: var(--maroon); }
 button, input, select, textarea { font: inherit; color: inherit; }
 .wrap { max-width: 900px; margin: 0 auto; padding: 0 16px; }
-header { background: #fff; border-bottom: 3px solid var(--maroon); }
+header { background: var(--surface); border-bottom: 3px solid var(--maroon); }
 header .wrap { display: flex; align-items: center; gap: 10px; min-height: 54px; }
 .brand { font-weight: 800; letter-spacing: 2px; text-transform: uppercase; font-size: 13px; color: var(--maroon); }
 header nav { margin-left: auto; display: flex; gap: 6px; }
 .stripe { height: 4px; background: repeating-linear-gradient(45deg, var(--gold) 0 10px, var(--ink) 10px 20px); }
 main { padding: 16px 0 40px; }
-.eyebrow { font-weight: 800; letter-spacing: 1.5px; text-transform: uppercase; font-size: 11px; color: var(--gold-text); margin: 0 0 2px; }
-h1 { font-size: 23px; margin: 0; line-height: 1.2; }
-h2 { font-size: 12px; letter-spacing: 1.4px; text-transform: uppercase; color: var(--maroon); margin: 0 0 8px; }
+.meta-line { font-size: 14px; color: var(--muted); margin: 4px 0 0; }
+h1 { font-size: 24px; margin: 0; line-height: 1.2; text-wrap: balance; overflow-wrap: break-word; }
+h2 { font-size: 15px; font-weight: 700; color: var(--ink); margin: 0 0 8px; text-wrap: balance; }
 .muted { color: var(--muted); } .small { font-size: 13px; }
 .clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card { background: #fff; border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
+.card { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; margin-bottom: 12px; }
 .btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; border: 2px solid var(--maroon); background: var(--maroon);
-  color: #fff; border-radius: 6px; padding: 6px 14px; font-weight: 700; cursor: pointer; text-decoration: none; font-size: 14px; white-space: nowrap; }
+  color: var(--on-accent); border-radius: 6px; padding: 6px 14px; font-weight: 700; cursor: pointer; text-decoration: none; font-size: 14px; white-space: nowrap; }
 .btn:hover { background: var(--maroon-dark); border-color: var(--maroon-dark); }
-.btn.ghost { background: transparent; color: var(--maroon); } .btn.plain { background: #fff; border-color: var(--line); color: var(--ink); }
+.btn.ghost { background: transparent; color: var(--maroon); } .btn.plain { background: var(--surface); border-color: var(--line); color: var(--ink); }
 .btn.sm { padding: 3px 10px; font-size: 13px; } .btn.big { padding: 12px 22px; font-size: 17px; }
 .btn:disabled { opacity: .5; cursor: not-allowed; }
-label { display: block; font-weight: 600; font-size: 12px; margin: 8px 0 3px; color: var(--muted); text-transform: uppercase; letter-spacing: .6px; }
-input[type=text], input[type=password], input[type=date], input[type=time], select, textarea { width: 100%; border: 1px solid #cfc9c1;
-  border-radius: 6px; padding: 7px 9px; background: #fff; font-size: 15px; }
+label { display: block; font-weight: 600; font-size: 13px; margin: 8px 0 4px; color: var(--muted); }
+input[type=text], input[type=password], input[type=date], input[type=time], select, textarea { width: 100%; border: 1px solid var(--line-input);
+  border-radius: 6px; padding: 7px 9px; background: var(--surface); font-size: 15px; }
 textarea { min-height: 160px; font-size: 14px; }
 .row { display: grid; grid-template-columns: repeat(auto-fit, minmax(140px, 1fr)); gap: 0 10px; }
-.pill { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 11px; font-weight: 700; text-transform: uppercase; background: var(--skip); color: var(--muted); white-space: nowrap; }
+.pill { display: inline-block; border-radius: 999px; padding: 1px 8px; font-size: 12px; font-weight: 600; background: var(--skip); color: var(--muted); white-space: nowrap; }
 .pill.ready, .pill.created { background: var(--ok-bg); color: var(--ok); } .pill.approved { background: var(--warn-bg); color: var(--gold-text); }
 .pill.waiting { background: var(--warn-bg); color: var(--gold-text); }
-.pill.recording, .pill.processing { background: #f6eceb; color: var(--maroon); } .pill.error { background: #fbe9e7; color: #a12a1f; }
+.pill.recording, .pill.processing { background: var(--maroon-tint); color: var(--maroon); } .pill.error { background: var(--error-bg); color: var(--danger); }
 .mrow { display: flex; align-items: center; gap: 10px; padding: 10px 2px; border-top: 1px solid var(--line); text-decoration: none; color: inherit; }
 .mrow:first-of-type { border-top: 0; } .mrow .meta { margin-left: auto; text-align: right; font-size: 13px; color: var(--muted); flex: none; }
 .recbox { text-align: center; padding: 18px 12px; }
 .timer { font-size: 40px; font-weight: 800; letter-spacing: 2px; font-variant-numeric: tabular-nums; margin: 4px 0 12px; }
-.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: #c62828; margin-right: 6px; animation: pulse 1s infinite; }
+.dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; background: var(--rec); margin-right: 6px; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: .25; } }
 .live { max-height: 220px; overflow-y: auto; text-align: left; background: var(--bg); border-radius: 8px; padding: 8px 10px; font-size: 14px; }
 .ts { background: none; border: 0; color: var(--maroon); font-weight: 700; font-size: 12px; padding: 0; margin-right: 6px; font-variant-numeric: tabular-nums; }
-.err { color: #a12a1f; font-weight: 600; }
+.err { color: var(--danger); font-weight: 600; }
 .tabs { display: flex; gap: 2px; border-bottom: 2px solid var(--line); margin: 10px 0; overflow-x: auto; }
 .tab { border: 0; background: none; padding: 8px 14px; font-weight: 700; color: var(--muted); cursor: pointer; border-bottom: 3px solid transparent; margin-bottom: -2px; white-space: nowrap; }
 .tab.on { color: var(--maroon); border-bottom-color: var(--maroon); }
-details.ar { background: #fff; border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
-details.ar.approved { border-left-color: var(--gold); } details.ar.skipped { opacity: .55; } details.ar.created { border-left-color: var(--ok); }
+details.ar { background: var(--surface); border: 1px solid var(--line); border-left: 4px solid var(--line); border-radius: 8px; margin-bottom: 6px; }
+details.ar.approved { border-left-color: var(--gold); } details.ar.skipped .k, details.ar.skipped .t, details.ar.skipped .m, details.ar.skipped .pill { opacity: .55; } details.ar.created { border-left-color: var(--ok); }
 details.ar > summary { list-style: none; cursor: pointer; display: flex; align-items: center; gap: 8px; padding: 8px 10px; flex-wrap: wrap; }
 details.ar > summary::-webkit-details-marker { display: none; }
 .ar .k { font-weight: 800; font-size: 11px; color: var(--muted); flex: none; }
@@ -64,23 +77,78 @@ details.ar > summary::-webkit-details-marker { display: none; }
 .quote { font-size: 13px; color: var(--muted); margin-top: 8px; border-left: 3px solid var(--gold); padding-left: 8px; }
 ul.clean { margin: 0; padding-left: 18px; } ul.clean li { margin: 3px 0; }
 .empty { text-align: center; padding: 24px; color: var(--muted); }
-.modal-bg { position: fixed; inset: 0; background: rgba(26,25,24,.55); display: flex; align-items: flex-end; justify-content: center; z-index: 50; }
+.modal-bg { position: fixed; inset: 0; background: var(--scrim); display: flex; align-items: flex-end; justify-content: center; z-index: 50; }
 @media (min-width: 600px) { .modal-bg { align-items: center; } }
-.modal { background: #fff; width: 100%; max-width: 460px; border-radius: 14px 14px 0 0; padding: 18px 16px 16px; max-height: 92vh; overflow-y: auto; }
+.modal { background: var(--surface); width: 100%; max-width: 460px; border-radius: 14px 14px 0 0; padding: 18px 16px 16px; max-height: 92vh; overflow-y: auto; }
 @media (min-width: 600px) { .modal { border-radius: 14px; } }
 .choice { display: flex; gap: 10px; align-items: flex-start; border: 2px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 8px 0; cursor: pointer; text-transform: none; letter-spacing: 0; font-size: 15px; color: var(--ink); font-weight: 400; }
-.choice:has(input:checked) { border-color: var(--maroon); background: #fbf6f5; }
-.choice input { margin-top: 4px; accent-color: var(--maroon); } .choice b { display: block; }
+.choice:has(input:checked) { border-color: var(--maroon); background: var(--choice-on); }
+.choice input { margin-top: 4px; accent-color: var(--maroon); } .choice > span > b:first-child { display: block; }
+button.choice { cursor: pointer; } button.choice:hover:not(:disabled) { border-color: var(--maroon); } button.choice:disabled { background: var(--skip); color: var(--muted); opacity: 1; cursor: not-allowed; }
 .people { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 4px 10px; margin: 6px 0 0 4px; }
 .people label { display: flex; gap: 6px; align-items: center; text-transform: none; letter-spacing: 0; font-size: 14px; color: var(--ink); font-weight: 400; margin: 3px 0; }
 .people input { accent-color: var(--maroon); }
-.lock { display: inline-block; font-size: 11px; font-weight: 700; color: var(--maroon); background: #f6eceb; border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
+.lock { display: inline-block; font-size: 11px; font-weight: 700; color: var(--maroon); background: var(--maroon-tint); border-radius: 999px; padding: 1px 8px; white-space: nowrap; }
 .who { font-size: 13px; color: var(--muted); }
 .guest { display: grid; grid-template-columns: 1fr 1fr auto; gap: 6px; margin-top: 6px; align-items: center; }
 .pill.done { background: var(--ok-bg); color: var(--ok); }
-.sync { font-size: 12px; color: var(--muted); margin-top: 6px; } .sync b { color: var(--ok); } .sync .bad { color: #a12a1f; font-weight: 600; }
+.sync { font-size: 12px; color: var(--muted); margin-top: 6px; } .sync b { color: var(--ok); } .sync .bad { color: var(--danger); font-weight: 600; }
 .wait { font-size: 12px; color: var(--muted); white-space: nowrap; }
-.pill.inferred { background: #eef2f8; color: #3a5a8c; text-transform: none; }
+.pill.inferred { background: var(--info-bg); color: var(--info); }
+
+/* ---------- 2026-12 polish: one button system, aligned pills, roomier rows ---------- */
+.card { border-radius: 12px; padding: 16px 18px; box-shadow: 0 1px 2px var(--shadow); }
+.btn { height: 38px; padding: 0 16px; border-width: 1.5px; border-radius: 8px; font-weight: 600; font-size: 14px; line-height: 1;
+  transition: background .12s, border-color .12s, color .12s; }
+.btn.sm { height: 30px; padding: 0 12px; font-size: 13px; border-radius: 7px; }
+.btn.big { height: 48px; padding: 0 24px; font-size: 16px; border-radius: 10px; }
+.btn.ghost { background: var(--surface); } .btn.ghost:hover { background: var(--maroon-wash); color: var(--maroon-dark); }
+.btn.plain { border-color: var(--line-strong); } .btn.plain:hover { background: var(--surface-press); border-color: var(--line-hover); }
+.btn.danger:hover { background: var(--danger-bg); border-color: var(--danger-line); color: var(--danger); }
+.btn:focus-visible, .tab:focus-visible, .link:focus-visible { outline: 2px solid var(--gold); outline-offset: 2px; }
+.link { border: 0; background: none; padding: 0 2px; color: var(--maroon); font-weight: 600; font-size: inherit; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+.link:hover { color: var(--maroon-dark); }
+.pill { display: inline-block; height: 22px; line-height: 22px; padding: 0 10px; align-self: center; } .pill::first-letter { text-transform: uppercase; }
+.pill.inferred { height: 20px; line-height: 20px; }
+.lock { display: inline-flex; align-items: center; height: 22px; }
+h2 { margin: 18px 0 8px; } .card > h2:first-child, .modal > h2:first-child { margin-top: 0; }
+.mhead { background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 16px 18px; margin-bottom: 6px; box-shadow: 0 1px 2px var(--shadow); }
+.mhead-top { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.mhead-actions { display: flex; gap: 8px; flex: none; }
+.mhead-meta { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.chip { display: inline-flex; align-items: center; gap: 8px; min-height: 30px; padding: 4px 12px; border-radius: 999px; background: var(--bg);
+  border: 1px solid var(--line); font-size: 13px; color: var(--ink); }
+.note { font-size: 12.5px; color: var(--muted); margin: 10px 0 0; }
+.tabs { margin: 14px 0 12px; }
+details.ar { border-radius: 10px; margin-bottom: 8px; box-shadow: 0 1px 2px var(--shadow-soft); transition: border-color .12s; }
+details.ar:hover { border-color: var(--line-row); } details.ar.approved, details.ar.approved:hover { border-left-color: var(--gold); }
+details.ar.done, details.ar.draft, details.ar.sent { border-left-color: var(--ok); } details.ar.pending { border-left-color: var(--maroon); }
+details.ar > summary { padding: 12px 14px; gap: 10px; min-height: 56px; }
+.ar .k { min-width: 22px; } .ar .t { font-size: 15px; }
+.ar .m { display: inline-flex; align-items: center; gap: 6px; }
+.ar .btns { align-items: center; gap: 6px; }
+.ar .body { padding: 4px 14px 14px; }
+@media (max-width: 640px) {
+  details.ar > summary { row-gap: 6px; }
+  .ar .t { flex-basis: calc(100% - 64px); white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+  .ar .m { margin-left: 32px; } .ar .btns { margin-left: auto; }
+  .mhead-actions { width: 100%; } .mhead-actions .btn { flex: 1; }
+  header .wrap { flex-wrap: wrap; row-gap: 0; padding-top: 8px; padding-bottom: 8px; }
+  header nav { margin-left: 0; width: 100%; gap: 6px; flex-wrap: wrap; }
+  header .wrap { position: relative; } #me { position: absolute; right: 16px; top: 10px; max-width: 55% !important; text-align: right; }
+  .ar .m { margin-left: 32px; }
+}
+.mrow { padding: 12px 4px; gap: 12px; } a.mrow:hover, .mrow > a:hover { background: var(--surface-hover); }
+
+header nav .btn.plain.on { background: var(--maroon-tint); border-color: var(--maroon); color: var(--maroon); }
+/* states: disabled reads by fill, ink and cursor; a press moves; motion stops for those who ask */
+.btn:disabled, .btn:disabled:hover { background: var(--skip); border-color: var(--line); color: var(--muted); opacity: 1; cursor: not-allowed; }
+button.choice:disabled { background: var(--skip); color: var(--muted); opacity: 1; cursor: not-allowed; }
+.btn:active:not(:disabled), .tab:active, button.choice:active:not(:disabled) { transform: translateY(1px); }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .btn:active:not(:disabled), .tab:active, button.choice:active:not(:disabled) { transform: none; }
+}
 </style>
 </head>
 <body>
@@ -93,7 +161,7 @@ const $app = document.getElementById('app');
 const PIECE_SECONDS = 60, RATE = 16000;
 // A forgotten recording stops itself: QUIET_STOP silent minutes in a row (warning at QUIET_WARN),
 // the computer asleep / microphone dead for GAP_STOP minutes, or MAX_HOURS in total.
-const QUIET_WARN = 10, QUIET_STOP = 20, GAP_STOP = 10, MAX_HOURS = 4;
+const QUIET_WARN = 10, QUIET_STOP = 20, GAP_STOP = 10, MAX_HOURS = 4, PAUSE_STOP = 90;
 let INFO = { org_name: '', staff: [], me: null };
 const ui = { id: null, tab: 'actions', open: new Set() };
 
@@ -127,9 +195,12 @@ if (/^#code=/.test(location.hash)) history.replaceState(null, '', location.pathn
 (async () => { try { INFO = await api('/api/me'); route(); } catch {} })();
 
 function route() {
-  document.getElementById('brand').textContent = INFO.org_name ? `${INFO.org_name} · Meetings` : 'Meeting Agent';
-  if (INFO.me) document.getElementById('me').innerHTML = `${esc(first(INFO.me.name))} · <a href="/auth/logout">Sign out</a>`;
+  document.getElementById('brand').textContent = INFO.org_name ? `${INFO.org_name} Meetings` : 'Meeting Agent';
+  if (INFO.me) document.getElementById('me').innerHTML = `${esc(first(INFO.me.name))} <a href="/auth/logout" style="margin-left:8px">Sign out</a>`;
   document.getElementById('teamlink').hidden = !INFO.me?.admin;
+  const here = location.hash.slice(1) || '/', page = here.startsWith('/m/') ? '/' : here;
+  document.querySelectorAll('header nav a.btn.plain').forEach(a => {
+    const on = a.getAttribute('href') === '#' + page; a.classList.toggle('on', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
   const h = location.hash.slice(1) || '/';
   if (h === '/team') return viewTeam();
   if (h === '/new') return viewNew();
@@ -141,7 +212,7 @@ function route() {
 
 /* ---------- who can see: shown on the New meeting page, and in a popup to change it later ---------- */
 const accessLabel = a => !a || a.visibility !== 'private' ? 'Everyone on staff'
-  : `Private · ${a.viewers.map(v => first(v.name)).join(', ') || 'only you'}`;
+  : `Private: ${a.viewers.map(v => first(v.name)).join(', ') || 'only you'}`;
 function accessFields({visibility = 'everyone', viewers = [], owner}) {
   const me = INFO.me?.email; owner = owner || me;
   const always = INFO.staff.filter(p => p.sees_all).map(p => first(p.name));
@@ -224,7 +295,7 @@ const statusLabel = s => ({approved: 'accepted', done: 'done', skipped: 'skipped
 function actionButtons(it) {
   const mine = it.type === 'task' && INFO.me && it.owner === INFO.me.name;
   if (it.status === 'pending') return it.can_decide
-    ? `<button class="btn sm" data-set="approved">✓ ${mine || it.type !== 'task' ? 'Accept' : 'Approve'}</button><button class="btn plain sm" data-set="skipped" title="Skip">✕</button>`
+    ? `<button class="btn sm" data-set="approved" ${it.type === 'email' ? 'title="Puts this email in your Outlook Drafts. Nothing is sent."' : ''}>✓ ${mine || it.type !== 'task' ? 'Accept' : 'Approve'}</button><button class="btn plain sm" data-set="skipped" title="Skip">✕</button>`
     : `<span class="wait">Waiting for ${esc(it.type === 'task' ? first(it.owner === 'Unassigned' ? 'an owner' : it.owner) : 'an attendee')}</span>`;
   const pill = `<span class="pill ${esc(it.status)}">${esc(statusLabel(it.status))}</span>`;
   if (!it.can_decide) return pill;
@@ -240,7 +311,7 @@ function syncLine(it) {
   if (it.zoho_id) parts.push(`<b>✓</b> ${it.type === 'meeting' ? 'Zoho calendar' : 'Zoho task'}`);
   if (it.sheet_tab) parts.push(`<b>✓</b> Time Task Plan (${esc(it.sheet_tab)} tab)`);
   if (it.done_in === 'zoho') parts.push('marked done in Zoho');
-  return parts.length ? `<div class="sync">${parts.join(' · ')}</div>` : '';
+  return parts.length ? `<div class="sync">${parts.join('; ')}</div>` : '';
 }
 function wireActionButtons(root, encOf, again) {
   root.querySelectorAll('[data-set]').forEach(b => b.onclick = async e => { e.preventDefault(); e.stopPropagation();
@@ -254,7 +325,7 @@ function wireActionButtons(root, encOf, again) {
 async function viewTeam() {
   if (!INFO.me?.admin) { $app.innerHTML = '<div class="empty">Only managers who see every meeting can change the team list.</div>'; return; }
   const list = await api('/api/staff');
-  $app.innerHTML = `<p class="eyebrow">${esc(INFO.org_name)}</p>
+  $app.innerHTML = `
     <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><h1 style="flex:1">Team</h1><button class="btn" id="add">+ Add person</button></div>
     <p class="muted small" style="margin:4px 0 12px">Everyone here can sign in with their Zoho account (or a one-time sign-in link if they have none) and be picked as an attendee or task owner.
       Removing someone signs them out everywhere. Their past meetings and tasks stay.</p>
@@ -262,8 +333,8 @@ async function viewTeam() {
       <div class="mrow" data-email="${esc(p.email)}" style="flex-wrap:wrap">
         <div style="flex:1 1 220px"><b>${esc(p.name)}</b>${p.email === INFO.me.email ? ' <span class="small muted">(you)</span>' : ''}
           ${p.sees_all ? ' <span class="pill approved" title="Sees every meeting and can manage the team">Manager</span>' : ''}
-          <div class="small muted clip">${esc(p.role)} · ${esc(p.email)}</div>
-          <div class="small muted">${p.sheet_tab ? `Time Task Plan tab: ${esc(p.sheet_tab)}` : 'No Time Task Plan tab'}${p.aliases.length ? ` · Also called ${esc(p.aliases.join(', '))}` : ''}</div></div>
+          <div class="small muted clip">${esc(p.role)}, ${esc(p.email)}</div>
+          <div class="small muted">${p.sheet_tab ? `Time Task Plan tab: ${esc(p.sheet_tab)}` : 'No Time Task Plan tab'}${p.aliases.length ? `. Also called ${esc(p.aliases.join(', '))}` : ''}</div></div>
         <div style="display:flex;gap:4px;flex:none">${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-link title="For staff without a Zoho account">Sign-in link</button>'}<button class="btn plain sm" data-edit>Edit</button>
           ${p.email === INFO.me.email ? '' : '<button class="btn plain sm" data-remove>Remove</button>'}</div></div>`).join('')}</div>`;
   const after = async () => { INFO = await api('/api/me'); viewTeam(); };
@@ -341,11 +412,11 @@ async function viewMine() {
     <div class="card" data-key="${esc(t.key)}" data-mid="${esc(t.meeting_id)}" style="padding:10px 12px">
       <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
         <b style="flex:1 1 220px">${esc(t.task)}</b>
-        <span class="small muted">${esc(shortDate(t.due_date))}${t.priority === 'High' ? ' · <b style="color:var(--maroon)">High</b>' : ''}</span>
+        <span class="small muted">${esc(shortDate(t.due_date))}${t.priority === 'High' ? ', <b style="color:var(--maroon)">high priority</b>' : ''}</span>
         <span class="btns" style="display:flex;gap:4px">${actionButtons(t)}</span></div>
-      <div class="small muted" style="margin-top:4px"><a href="#/m/${encodeURIComponent(t.meeting_id)}">${esc(t.meeting_title)}</a> · ${esc(longDate(t.meeting_date))}${t.owner_basis === 'inferred' ? ' · owner inferred' : ''}</div>
+      <div class="small muted" style="margin-top:4px"><a href="#/m/${encodeURIComponent(t.meeting_id)}">${esc(t.meeting_title)}</a>, ${esc(longDate(t.meeting_date))}${t.owner_basis === 'inferred' ? ' · owner inferred' : ''}</div>
       ${syncLine(t)}</div>`).join('')}` : '';
-  $app.innerHTML = `<p class="eyebrow">${esc(first(INFO.me?.name))}</p><h1>My tasks</h1>
+  $app.innerHTML = `<h1>My tasks</h1>
     <p class="muted small" style="margin:4px 0 0">From meetings. Accept a task to take it on: it goes to your Zoho tasks and your Time Task Plan tab. Mark it done here or in Zoho.</p>
     ${group('Waiting for you to accept', list.filter(t => t.status === 'pending'))}
     ${group('Accepted', list.filter(t => t.status === 'approved'))}
@@ -359,20 +430,31 @@ async function viewHome() {
   const [list, mine] = await Promise.all([api('/api/meetings'), api('/api/my-tasks').catch(() => [])]);
   const waiting = mine.filter(t => t.status === 'pending').length, open = mine.filter(t => t.status === 'approved').length;
   $app.innerHTML = `
-    <p class="eyebrow">${esc(INFO.org_name)} meetings</p><h1>Nobody has to take notes.</h1>
-    <p class="muted small" style="margin:4px 0 12px">Record → transcribed every minute → Claude writes the minutes → you approve the tasks.</p>
+    <h1>Meetings</h1>
+    <p class="muted small" style="margin:4px 0 12px">Nobody has to take notes. Record the meeting, and Claude writes the minutes and tasks for you to approve.</p>
     ${waiting || open ? `<a class="card" href="#/mine" style="display:block;text-decoration:none;color:inherit;border-left:4px solid var(--gold)">
-      <b>${waiting ? `${waiting} task${waiting === 1 ? '' : 's'} waiting for you to accept` : ''}${waiting && open ? ' · ' : ''}${open ? `${open} open` : ''}</b>
-      <span class="small muted"> → My tasks</span></a>` : ''}
+      <b>${waiting ? `${waiting} task${waiting === 1 ? '' : 's'} waiting for you to accept` : ''}${waiting && open ? ', ' : ''}${open ? `${open} open` : ''}</b>
+      <span class="small muted" style="margin-left:8px">Open My tasks</span></a>` : ''}
     <a class="btn big" href="#/new" style="margin-bottom:14px">● Start a new meeting</a>
-    <div class="card"><h2>Meetings</h2>
-      ${list.length ? list.map(m => `<a class="mrow" href="#/m/${encodeURIComponent(m.id)}">
+    <div class="card">
+      ${list.length ? list.map(m => `<div class="mrow" data-id="${esc(m.id)}" style="flex-wrap:wrap">
+        <a href="#/m/${encodeURIComponent(m.id)}" style="display:flex;align-items:center;gap:10px;flex:1 1 300px;text-decoration:none;color:inherit">
         <div style="flex:1 1 auto"><div class="clip" style="font-weight:700">${esc(m.title)}</div>
-          <div class="small muted">${esc(longDate(m.date))} ${m.access?.visibility === 'private' ? `<span class="lock">🔒 ${esc(accessLabel(m.access))}</span>` : ''}</div></div>
+          <div class="small muted">${esc(longDate(m.date))} ${m.access?.visibility === 'private' ? `<span class="lock">${esc(accessLabel(m.access))}</span>` : ''}</div></div>
         <div class="meta"><span class="pill ${esc(m.status)}">${esc(m.status === 'waiting' ? 'minutes coming' : m.status)}</span>
-          ${m.tasks ? `<div>${m.tasks} tasks · ${m.approved} approved</div>` : ''}</div></a>`).join('')
+          ${m.tasks ? `<div>${m.tasks} tasks, ${m.approved} approved</div>` : ''}</div></a>
+        <div style="display:flex;gap:4px;flex:none"><button class="btn plain sm" data-share title="Copy link, copy or email the notes, download, print">Share</button>
+          ${m.can_manage ? '<button class="btn plain sm" data-del title="Delete this meeting">Delete</button>' : ''}</div></div>`).join('')
         : '<div class="empty">No meetings yet.</div>'}
     </div>`;
+  $app.querySelectorAll('.mrow[data-id]').forEach(row => {
+    const load = () => api(`/api/meetings/${encodeURIComponent(row.dataset.id)}`);
+    row.querySelector('[data-share]').onclick = async () => { try { shareModal(await load()); } catch (e) { alert(e.message); } };
+    const del = row.querySelector('[data-del]');
+    if (del) del.onclick = async () => {
+      try { const d = await load(); if (await deleteMeetingAsk(d)) viewHome(); } catch (e) { alert(e.message); }
+    };
+  });
 }
 
 /* ---------- recorder: 16 kHz mono PCM, sent as a WAV piece every minute ---------- */
@@ -401,7 +483,7 @@ function toInt16(floats, fromRate) {
 function viewNew() {
   const today = new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
   $app.innerHTML = `
-    <p class="eyebrow">New meeting</p><h1>Record a meeting</h1>
+    <h1>Record a meeting</h1>
     <div class="card" style="margin-top:10px">
       <div class="row">
         <div><label for="title">Meeting name</label><input id="title" type="text" value="Staff meeting"></div>
@@ -416,7 +498,8 @@ function viewNew() {
       <div class="recbox">
         <div id="state" class="muted small">Put this phone or laptop in the middle of the table. Tell everyone it's being recorded.</div>
         <div class="timer" id="timer">00:00:00</div>
-        <button class="btn big" id="rec">● Start recording</button>
+        <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap"><button class="btn big" id="rec">● Start recording</button>
+          <button class="btn ghost big" id="pause" hidden>❚❚ Pause</button></div>
         <div id="lvlWrap" hidden style="margin:10px auto 0;max-width:260px"><div class="small muted">Microphone level</div>
           <div style="height:8px;background:var(--line);border-radius:4px;overflow:hidden"><i id="lvl" style="display:block;height:100%;width:0;background:var(--ok);transition:width .15s"></i></div></div>
         <div class="small muted" id="pieces" style="margin-top:8px"></div>
@@ -436,6 +519,8 @@ function viewNew() {
   let id = null, ctx, stream, proc, src, display = null, dsrc = null, wake, t0, tick, floats = [], nSamples = 0, pieceStart = 0, idx = 0;
   const queue = [], done = []; let sending = false, prevText = '', stopped = false;
   let quiet = 0, lastTick = 0, lastAudio = 0, autoReason = '';   // quiet = silent minutes in a row
+  let paused = false, pausedAt = 0, pausedMs = 0;                // paused time is not recorded and not counted on the timer
+  const recordedMs = now => now - t0 - pausedMs - (paused ? now - pausedAt : 0);
 
   const status = () => { $('pieces').textContent = idx ? `${done.length} of ${idx} minute${idx === 1 ? '' : 's'} transcribed` : ''; };
   const showLive = () => { $('liveWrap').hidden = !done.length;
@@ -470,10 +555,12 @@ function viewNew() {
   // Runs every half second. Timers and audio both pause while the computer sleeps, so a long gap = it slept.
   function watch() {
     const now = Date.now();
-    $('timer').textContent = fmt((now - t0) / 1000);
+    $('timer').textContent = fmt(recordedMs(now) / 1000);
     if (now - lastTick > GAP_STOP * 60000 || now - lastAudio > GAP_STOP * 60000)
       return autoStop(`The computer slept or the microphone stopped for over ${GAP_STOP} minutes, so the recording stopped by itself.`);
-    if (now - t0 > MAX_HOURS * 3600000) return autoStop(`Recordings stop by themselves after ${MAX_HOURS} hours.`);
+    if (recordedMs(now) > MAX_HOURS * 3600000) return autoStop(`Recordings stop by themselves after ${MAX_HOURS} hours.`);
+    // The server finishes a meeting with no new audio for 2 hours, so a long pause ends the recording here first.
+    if (paused && now - pausedAt > PAUSE_STOP * 60000) return autoStop(`The meeting was paused for over ${PAUSE_STOP} minutes, so the recording stopped by itself.`);
     lastTick = now;
   }
 
@@ -517,11 +604,13 @@ function viewNew() {
       id = made.id;
       $('access').hidden = true; $('people').hidden = true;
       if (made.participants.length) $('who').insertAdjacentHTML('beforebegin', `<div class="who">In this meeting: ${esc(peopleLabel(made.participants))}</div>`); $('title').disabled = $('date').disabled = true; // fixed once recording starts; change later from the meeting page
-      $('who').innerHTML = made.visibility === 'private' ? `🔒 Private · ${esc(made.viewers.map(e => first(nameOf(e))).join(', '))}` : 'Visible to everyone on staff';
+      $('who').innerHTML = made.visibility === 'private' ? `Private: ${esc(made.viewers.map(e => first(nameOf(e))).join(', '))}` : 'Visible to everyone on staff';
       src = ctx.createMediaStreamSource(stream);
       proc = ctx.createScriptProcessor(4096, 1, 1);
       proc.onaudioprocess = e => {
-        const d = e.inputBuffer.getChannelData(0); floats.push(new Float32Array(d)); nSamples += d.length; lastAudio = Date.now();
+        lastAudio = Date.now();
+        if (paused) return;                       // nothing is kept while paused
+        const d = e.inputBuffer.getChannelData(0); floats.push(new Float32Array(d)); nSamples += d.length;
         if (++beats % 3 === 0) { let s = 0; for (let i = 0; i < d.length; i += 4) s += d[i] * d[i];
           $('lvl').style.width = `${Math.min(100, Math.round(Math.sqrt(s / (d.length / 4)) * 400))}%`; }
         if (nSamples >= ctx.sampleRate * PIECE_SECONDS) cut(false);
@@ -541,6 +630,20 @@ function viewNew() {
       $('state').innerHTML = '<span class="dot"></span>Recording… keep this screen open and unlocked.';
       $('rec').textContent = '■ Stop & make minutes';
       $('lvlWrap').hidden = false;
+      $('pause').hidden = false;
+      $('pause').onclick = () => {
+        if (stopped) return;
+        if (!paused) {
+          if (nSamples > ctx.sampleRate) cut(false);   // send what was said before the pause (a sliver under 1 s waits)
+          paused = true; pausedAt = Date.now();
+          $('pause').textContent = '● Resume'; $('lvl').style.width = '0';
+          $('state').innerHTML = `<b>Paused.</b> Nothing is being recorded. Press Resume to continue (stops by itself after ${PAUSE_STOP} minutes).`;
+        } else {
+          pausedMs += Date.now() - pausedAt; paused = false;
+          $('pause').textContent = '❚❚ Pause';
+          $('state').innerHTML = '<span class="dot"></span>Recording… keep this screen open and unlocked.';
+        }
+      };
     } catch (e) {
       try { stream && stream.getTracks().forEach(t => t.stop()); display && display.getTracks().forEach(t => t.stop()); ctx && ctx.close(); } catch {}
       display = null;
@@ -551,7 +654,7 @@ function viewNew() {
 
   async function stop() {
     if (stopped) return; stopped = true;
-    $('rec').disabled = true; clearInterval(tick); $('quiet').hidden = true;
+    $('rec').disabled = true; $('pause').hidden = true; clearInterval(tick); $('quiet').hidden = true;
     if (autoReason) $('err').textContent = autoReason;
     try { proc.disconnect(); src.disconnect(); dsrc && dsrc.disconnect(); } catch {}
     stream.getTracks().forEach(t => t.stop());
@@ -583,7 +686,7 @@ async function viewMeeting(id) {
   const btns = it => actionButtons(it);
   const row = (it, sum, body) => `<details class="ar ${esc(it.status)}" data-key="${esc(it.key)}" ${ui.open.has(it.key) ? 'open' : ''}>
     <summary><span class="k">${esc(it.key)}</span>${sum}<span class="btns">${btns(it)}</span></summary><div class="body">${body}</div></details>`;
-  const taskRow = it => row(it, `<span class="t" title="${esc(it.task)}">${esc(it.task)}</span><span class="m"><b>${esc(first(it.owner))}</b>${it.owner_basis === 'inferred' ? ' <span class="pill inferred" title="Worked out from the conversation. Check it.">inferred</span>' : ''} · ${esc(shortDate(it.due_date))}</span>`, `
+  const taskRow = it => row(it, `<span class="t" title="${esc(it.task)}">${esc(it.task)}</span><span class="m"><b>${esc(first(it.owner))}</b>${it.owner_basis === 'inferred' ? ' <span class="pill inferred" title="Worked out from the conversation. Check it.">inferred</span>' : ''}<span>${esc(shortDate(it.due_date))}</span></span>`, `
       <label>Task</label><input type="text" data-f="task" value="${esc(it.task)}">
       <div class="row"><div><label>Owner</label><select data-f="owner">${[...new Set([...staff, it.owner])].map(n => `<option ${n === it.owner ? 'selected' : ''}>${esc(n)}</option>`).join('')}</select></div>
         <div><label>Due</label><input type="date" data-f="due_date" value="${esc(it.due_date)}"></div>
@@ -593,8 +696,11 @@ async function viewMeeting(id) {
       <label>Title</label><input type="text" data-f="title" value="${esc(it.title)}">
       <div class="row"><div><label>Date</label><input type="date" data-f="date" value="${esc(it.date)}"></div>
         <div><label>Start</label><input type="time" data-f="start_time" value="${esc(it.start_time)}"></div></div>
-      <div class="small muted" style="margin-top:6px">${esc((it.attendees || []).join(', '))} · ${esc(it.purpose)}</div>${syncLine(it)}`);
-  const emailRow = it => row(it, `<span class="t">${esc(it.subject)}</span><span class="m">recap email</span>`, `
+      <div class="small muted" style="margin-top:6px">${esc((it.attendees || []).join(', '))}. ${esc(it.purpose)}</div>${syncLine(it)}`);
+  const emailRow = it => row(it, `<span class="t">${esc(it.subject)}</span>${it.status === 'draft' ? '<span class="m">in Outlook Drafts</span>' : ''}`, `
+      ${it.outlook_url ? `<div class="sync"><b>✓</b> In ${esc(it.drafted_in === INFO.me?.email || !it.drafted_in ? 'your' : first(nameOf(it.drafted_in)) + "'s")} Outlook Drafts${(it.to || []).length ? `, to ${esc(it.to.map(e => first(nameOf(e))).join(', '))}` : ''}. Check it and send it from Outlook.
+        <a href="${esc(it.outlook_url)}" target="_blank" rel="noopener">Open the draft</a></div>` : ''}
+      ${it.draft_error ? `<div class="sync"><span class="bad">${esc(it.draft_error)}</span> <span class="muted">Claude Code can still draft it.</span></div>` : ''}
       <label>Subject</label><input type="text" data-f="subject" value="${esc(it.subject)}"><label>Message</label><textarea data-f="body">${esc(it.body)}</textarea>`);
 
   const actionsTab = !M ? '' : `
@@ -611,24 +717,36 @@ async function viewMeeting(id) {
   const transcriptTab = `<div class="card live" style="max-height:60vh">${(d.pieces || []).map(p => `<div><span class="ts">${fmt(p.start_s)}</span>${esc(p.text || '(nothing heard)')}</div>`).join('') || 'No transcript.'}</div>`;
 
   $app.innerHTML = `
-    <p class="eyebrow">${esc(longDate(d.date))}${d.cost ? ` · ~$${Number(d.cost).toFixed(2)}` : ''}</p>
-    <h1 class="clip">${esc(d.title)}</h1>
-    <p class="small" style="margin:6px 0 0">${d.access?.visibility === 'private' ? `<span class="lock">🔒 ${esc(accessLabel(d.access))}</span>` : '<span class="who">Visible to everyone on staff</span>'}
-      ${d.can_manage ? ' <button class="btn plain sm" id="chacc">Change</button>' : ''}</p>
-    <p class="small" style="margin:4px 0 0"><span class="who">In this meeting: ${d.participants?.length ? esc(peopleLabel(d.participants)) : 'not listed'}</span>
-      ${d.can_manage ? ' <button class="btn plain sm" id="chppl">Edit</button>' : ''}</p>
-    <p class="small muted" style="margin:4px 0 0">Speakers aren't separated (one microphone). Owners come from names people said, or, with 4 or fewer people listed, from the conversation (marked “inferred”).</p>
+    <div class="mhead">
+      <div class="mhead-top">
+        <div style="flex:1 1 260px"><h1 class="clip">${esc(d.title)}</h1>
+          <p class="meta-line">${esc(longDate(d.date))}${d.cost ? `, about $${Number(d.cost).toFixed(2)}` : ''}</p></div>
+        <div class="mhead-actions"><button class="btn ghost" id="share">Share</button>
+          ${d.can_manage ? '<button class="btn plain danger" id="del">Delete</button>' : ''}</div>
+      </div>
+      <div class="mhead-meta">
+        <span class="chip">${d.access?.visibility === 'private' ? `${esc(accessLabel(d.access))}` : 'Visible to everyone on staff'}
+          ${d.can_manage ? '<button class="link" id="chacc">Change</button>' : ''}</span>
+        <span class="chip">In this meeting: ${d.participants?.length ? esc(peopleLabel(d.participants)) : 'not listed'}
+          ${d.can_manage ? '<button class="link" id="chppl">Edit</button>' : ''}</span>
+      </div>
+      <p class="note">Speakers aren't separated (one microphone). Owners come from names people said, or, with 4 or fewer people listed, from the conversation (marked “inferred”).</p>
+    </div>
     ${d.status === 'waiting' ? `<div class="card" style="margin-top:10px;border-left:4px solid var(--gold)"><span class="pill waiting">minutes coming</span>
-       <p class="small" style="margin:6px 0 0">The recording is saved. Claude writes the minutes and tasks shortly, usually within 30 minutes during work hours. Check back later.</p></div>`
+       <p class="small" style="margin:6px 0 0">The recording is saved. Claude writes the minutes and tasks shortly, usually within 30 minutes during work hours. This page updates by itself.</p></div>`
     : d.status !== 'ready' ? `<div class="card" style="margin-top:10px"><span class="pill ${esc(d.status)}">${esc(d.status)}</span>
        ${d.error ? `<p class="err">${esc(d.error)}</p>` : ''}
        ${(d.pieces || []).length ? `<button class="btn" id="retry" style="margin-top:8px">${d.status === 'processing' ? 'Still working… check again' : 'Make the minutes'}</button>` : ''}</div>` : ''}
-    ${approved ? `<div class="card small" style="background:var(--ink);color:#fff;margin-top:10px"><b>${approved} approved</b>, waiting to be sent from Outlook (via Claude Code).</div>` : ''}
+    ${approved ? `<div class="card small" style="background:var(--ink);color:var(--on-accent);margin-top:10px"><b>${approved} approved</b>, waiting to be sent from Outlook (via Claude Code).</div>` : ''}
     <div class="tabs">${M ? tabBtn('actions', 'Actions', pending) + tabBtn('minutes', 'Minutes') : ''}${tabBtn('transcript', 'Transcript')}</div>
     <div>${!M || ui.tab === 'transcript' ? transcriptTab : ui.tab === 'minutes' ? minutesTab : actionsTab}</div>`;
   window.scrollTo(0, y);
 
   const enc = encodeURIComponent(id), again = () => viewMeeting(id);
+  // While the minutes are being written, check again every minute so the page updates by itself.
+  clearTimeout(ui.poll);
+  if (['waiting', 'processing'].includes(d.status))
+    ui.poll = setTimeout(() => { if (location.hash === '#/m/' + enc && !document.querySelector('.modal-bg')) again(); }, 60000);
   $app.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { ui.tab = b.dataset.tab; again(); });
   $app.querySelectorAll('details.ar').forEach(el => el.addEventListener('toggle', () => el.open ? ui.open.add(el.dataset.key) : ui.open.delete(el.dataset.key)));
   wireActionButtons($app, () => enc, again);
@@ -664,6 +782,100 @@ async function viewMeeting(id) {
   const retry = document.getElementById('retry');
   if (retry) retry.onclick = async () => { retry.disabled = true; retry.textContent = 'Claude is writing the minutes…';
     try { await post(`/api/meetings/${enc}/finish`, {}); } catch (e) { alert(e.message); } again(); };
+  document.getElementById('share').onclick = () => shareModal(d);
+  const del = document.getElementById('del');
+  if (del) del.onclick = async () => {
+    del.disabled = true;
+    try { if (await deleteMeetingAsk(d)) location.hash = '#/'; else del.disabled = false; }
+    catch (e) { alert(e.message); again(); }
+  };
+}
+
+/* ---------- delete: asks first, says what else goes, then deletes. true = deleted ---------- */
+async function deleteMeetingAsk(d) {
+  const items = d.actions || [];
+  const accepted = items.filter(i => ['task', 'meeting'].includes(i.type) && ['approved', 'done'].includes(i.status)).length;
+  if (!confirm(`Delete "${d.title}" (${longDate(d.date)}) for everyone?\n\nThe transcript, the minutes and all ${items.length} items go away for good.`
+    + (accepted ? `\n${accepted} accepted item${accepted === 1 ? ' is' : 's are'} also removed from Zoho and the Time Task Plan.` : '')
+    + '\n\nThis cannot be undone.')) return false;
+  await api(`/api/meetings/${encodeURIComponent(d.id)}`, {method: 'DELETE'});
+  return true;
+}
+
+/* ---------- share: link, copy, email, download, print ---------- */
+function notesText(d) {
+  const M = d.minutes, items = d.actions || [], L = [];
+  L.push(d.title, longDate(d.date));
+  if (d.participants?.length) L.push(`Attendees: ${d.participants.map(p => p.guest ? guestLabel(p) : p.name).join(', ')}`);
+  if (!M) return L.concat('', 'The minutes are not ready yet.').join('\n');
+  L.push('', 'SUMMARY', M.summary);
+  if (M.decisions.length) L.push('', 'DECISIONS', ...M.decisions.map(x => `- ${x.decision}`));
+  const tasks = items.filter(i => i.type === 'task' && i.status !== 'skipped');
+  if (tasks.length) L.push('', 'TASKS', ...tasks.map(t => `- ${t.owner}: ${t.task}${t.due_date ? ` (due ${shortDate(t.due_date)})` : ''}${t.status === 'done' ? ' [done]' : ''}`));
+  const fups = items.filter(i => i.type === 'meeting' && i.status !== 'skipped');
+  if (fups.length) L.push('', 'FOLLOW-UP MEETINGS', ...fups.map(f => `- ${f.title}: ${shortDate(f.date)} ${f.start_time || ''}`.trim()));
+  if (M.open_questions.length) L.push('', 'OPEN QUESTIONS', ...M.open_questions.map(q => `- ${q}`));
+  if (M.topics.length) L.push('', 'DISCUSSION NOTES', ...M.topics.flatMap(t => [`${t.title}`, ...t.notes.map(n => `  - ${n}`)]));
+  return L.join('\n');
+}
+function notesHtml(d) {
+  const M = d.minutes, items = d.actions || [];
+  const list = a => `<ul>${a.map(x => `<li>${esc(x)}</li>`).join('')}</ul>`;
+  const tasks = items.filter(i => i.type === 'task' && i.status !== 'skipped');
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(d.title)}</title><style>
+    :root{--ink:#1a1918;--accent:#92302C;--muted:#6b6661;--rule:#ddd;--font:Aptos,Calibri,Arial,sans-serif}
+    body{font:12pt/1.45 var(--font);color:var(--ink);max-width:720px;margin:32px auto;padding:0 16px}
+    h1{font-size:20pt;margin:0;color:var(--accent)} h2{font-size:13pt;color:var(--accent);margin:18px 0 4px}
+    .m{color:var(--muted)} table{border-collapse:collapse;width:100%} td,th{border:1px solid var(--rule);padding:5px 8px;text-align:left;vertical-align:top}
+  </style></head><body><h1>${esc(d.title)}</h1><p class="m">${esc(longDate(d.date))}${d.participants?.length ? `, with ${esc(d.participants.map(p => p.guest ? guestLabel(p) : p.name).join(', '))}` : ''}</p>
+  ${!M ? '<p>The minutes are not ready yet.</p>' : `<h2>Summary</h2><p>${esc(M.summary)}</p>
+  ${M.decisions.length ? `<h2>Decisions</h2>${list(M.decisions.map(x => x.decision))}` : ''}
+  ${tasks.length ? `<h2>Tasks</h2><table><tr><th>Owner</th><th>Task</th><th>Due</th></tr>${tasks.map(t => `<tr><td>${esc(t.owner)}</td><td>${esc(t.task)}${t.status === 'done' ? ' (done)' : ''}</td><td>${esc(t.due_date ? shortDate(t.due_date) : '')}</td></tr>`).join('')}</table>` : ''}
+  ${M.open_questions.length ? `<h2>Open questions</h2>${list(M.open_questions)}` : ''}
+  ${M.topics.length ? `<h2>Discussion notes</h2>${M.topics.map(t => `<p><b>${esc(t.title)}</b></p>${list(t.notes)}`).join('')}` : ''}`}</body></html>`;
+}
+function shareModal(d) {
+  const ready = !!d.minutes, link = `${location.origin}/#/m/${encodeURIComponent(d.id)}`;
+  const emails = (d.participants || []).filter(p => !p.guest && p.email && p.email !== INFO.me?.email).map(p => p.email);
+  const file = `${d.date} ${d.title}`.replace(/[\\/:*?"<>|]+/g, '-');
+  const bg = document.createElement('div'); bg.className = 'modal-bg';
+  const opt = (id, title, sub, off) => `<button class="choice" id="${id}" style="width:100%;text-align:left;background:var(--surface)" ${off ? 'disabled' : ''}>
+    <span><b>${title}</b><span class="small muted">${sub}</span></span></button>`;
+  bg.innerHTML = `<div class="modal" role="dialog" aria-modal="true" aria-labelledby="sht"><h2 id="sht">Share this meeting</h2>
+    ${opt('sh-link', 'Copy link', `Only people who can see this meeting can open it (${esc(accessLabel(d.access))}).`)}
+    ${opt('sh-copy', 'Copy the notes', 'Summary, decisions, tasks and open questions as text, to paste into an email, Teams or a doc.', !ready)}
+    ${opt('sh-mail', 'Email the notes', emails.length ? `Opens your email app with the notes, addressed to ${esc(emails.map(e => first(nameOf(e))).join(', '))}.` : 'Opens your email app with the notes. Add who it goes to.', !ready)}
+    ${opt('sh-txt', 'Download as a text file', `${esc(file)}.txt`, !ready)}
+    ${opt('sh-pdf', 'Print or save as PDF', 'Opens a clean page; pick "Save as PDF" in the print window.', !ready)}
+    ${!ready ? '<p class="small muted" style="margin:6px 0 0">The notes can be shared once the minutes are ready.</p>' : ''}
+    ${d.access?.visibility === 'private' ? '<p class="small" style="margin:8px 0 0"><span class="lock">Private meeting</span> Notes you copy, email or download can be read by anyone you send them to.</p>' : ''}
+    <p class="small" id="sh-msg" style="margin:8px 0 0;color:var(--ok)"></p>
+    <div style="display:flex;justify-content:flex-end;margin-top:12px"><button class="btn plain" id="sh-close">Close</button></div></div>`;
+  document.body.appendChild(bg);
+  const msg = t => bg.querySelector('#sh-msg').textContent = t;
+  const copy = async t => { try { await navigator.clipboard.writeText(t); return true; } catch { return false; } };
+  const close = () => bg.remove();
+  bg.querySelector('#sh-close').onclick = close;
+  bg.onclick = e => { if (e.target === bg) close(); };
+  bg.querySelector('#sh-link').onclick = async () => msg(await copy(link) ? 'Link copied ✓' : link);
+  bg.querySelector('#sh-copy').onclick = async () => msg(await copy(notesText(d)) ? 'Notes copied ✓ Paste them anywhere.' : 'Could not copy. Try "Download as a text file".');
+  bg.querySelector('#sh-mail').onclick = async () => {
+    const body = notesText(d);
+    await copy(body);   // some email apps cut long links short; the notes are on the clipboard as a backup
+    location.href = `mailto:${emails.join(',')}?subject=${encodeURIComponent(`Notes: ${d.title} (${longDate(d.date)})`)}&body=${encodeURIComponent(body)}`;
+    msg('Opening your email app… The notes are also copied, in case the email comes out short.');
+  };
+  bg.querySelector('#sh-txt').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([notesText(d)], {type: 'text/plain'})); a.download = `${file}.txt`;
+    document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    msg('Downloaded ✓');
+  };
+  bg.querySelector('#sh-pdf').onclick = () => {
+    const w = window.open('', '_blank');
+    if (!w) return msg('Your browser blocked the new window. Allow pop-ups for this site and try again.');
+    w.document.write(notesHtml(d)); w.document.close(); w.focus(); setTimeout(() => w.print(), 300);
+  };
 }
 </script>
 </body>

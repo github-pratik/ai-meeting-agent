@@ -107,6 +107,46 @@ async function graphToken(db: D1Database) {
 	await cachePut(db, "ms_token", j.access_token, ((j.expires_in || 3600) - 300) * 1000);
 	return j.access_token;
 }
+// ---------- Microsoft Graph: recap email → a draft in the accepter's Outlook ----------
+// Needs the app to hold "Application Mail.ReadWrite" through Exchange RBAC, scoped to staff mailboxes only
+// (no Mail permission in Entra). Nothing is ever sent: the draft waits in Drafts for the person to send.
+export const mailOn = () => has(env.MS_TENANT_ID, env.MS_CLIENT_ID, env.MS_CLIENT_SECRET);
+const escHtml = (t: string) => t.replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]!));
+export function recapHtml(text: string) {
+	const out: string[] = []; let list: string[] = [];
+	const flush = () => { if (list.length) { out.push(`<ul style="margin:0 0 10px">${list.map(l => `<li>${l}</li>`).join("")}</ul>`); list = []; } };
+	const link = (t: string) => escHtml(t).replace(/https?:\/\/[^\s<]+/g, u => `<a href="${u}">${u}</a>`);
+	for (const raw of text.split(/\r?\n/)) {
+		const line = raw.trimEnd();
+		if (/^\s*[-•]\s+/.test(line)) { list.push(link(line.replace(/^\s*[-•]\s+/, ""))); continue; }
+		flush();
+		if (!line.trim()) continue;
+		const heading = /^[A-Z][A-Za-z ]{2,30}:?$/.test(line.trim()) && !/^Thanks,?$/.test(line.trim());
+		out.push(heading ? `<p style="margin:12px 0 4px"><b>${escHtml(line.trim())}</b></p>` : `<p style="margin:0 0 10px">${link(line)}</p>`);
+	}
+	flush();
+	return `<div style="font-family:Aptos,Calibri,Arial,sans-serif;font-size:12pt">${out.join("")}</div>`;
+}
+// Creates the draft (or updates the one made earlier) in `mailbox`. Returns its id and Outlook web link.
+export async function outlookDraft(db: D1Database, mailbox: string, d: { subject: string; body: string; to: string[]; draft_id?: string }) {
+	const msg = { subject: d.subject, body: { contentType: "HTML", content: recapHtml(d.body) },
+		toRecipients: d.to.map(address => ({ emailAddress: { address } })) };
+	const base = `https://graph.microsoft.com/v1.0/users/${encodeURIComponent(mailbox)}/messages`;
+	const call = async (method: string, url: string) => {
+		const r = await fetch(url, { method, headers: { authorization: `Bearer ${await graphToken(db)}`, "content-type": "application/json" }, body: JSON.stringify(msg) });
+		const j = await r.json<{ id?: string; webLink?: string; isDraft?: boolean; error?: { code?: string; message?: string } }>().catch(() => ({} as never));
+		return { ok: r.ok, status: r.status, j };
+	};
+	let r = d.draft_id ? await call("PATCH", `${base}/${encodeURIComponent(d.draft_id)}`) : null;
+	if (!r || !r.ok || r.j.isDraft === false) r = await call("POST", base);   // the old draft was sent or deleted: make a new one
+	if (!r.ok || !r.j.id) {
+		const why = r.j.error?.code === "ErrorAccessDenied" || r.status === 403
+			? `the app isn't allowed to write drafts in ${mailbox} yet (Microsoft 365 admin step)` : `${r.j.error?.code || r.status}: ${(r.j.error?.message || "").slice(0, 160)}`;
+		throw new Error(`Couldn't make the Outlook draft: ${why}`);
+	}
+	return { draft_id: r.j.id, outlook_url: r.j.webLink || "" };
+}
+
 // Every sheet change for one item runs inside one Excel session, so a read right after a write sees that write.
 type Sid = string | undefined;
 async function graph(db: D1Database, method: string, path: string, body?: unknown, sid?: Sid) {
