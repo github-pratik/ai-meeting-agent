@@ -4,7 +4,7 @@ import page from "./page.html?raw";
 import { Minutes, minutesBrief, minutesSchema, writeMinutes, type Hints, type MinutesT, type Org } from "./minutes";
 import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, makeSignLink, signLink, staffByEmail, type User } from "./auth";
 import { handleMcp } from "./mcp";
-import { sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
+import { mailOn, outlookDraft, sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
 
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 export const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -138,9 +138,10 @@ export async function updateMeeting(u: User, id: string, b: { title?: string; da
 	return { id, title, date, participants };
 }
 
+// The person who recorded it, or a manager. Accepted tasks are removed from Zoho and the Time Task Plan too.
 export async function deleteMeeting(u: User, id: string) {
-	if (!u.admin) throw new HttpError(403, "Admins only");
 	const m = await loadMeeting(u, id);
+	if (!canManage(u, m)) throw new HttpError(403, "Only the person who recorded this meeting (or a manager) can delete it");
 	const d = await db();
 	if (zohoOn() || sheetOn()) await unsyncMeeting(d, org(), m);
 	await d.batch(["actions", "pieces"].map(t => d.prepare(`DELETE FROM ${t} WHERE meeting_id = ?`).bind(id))
@@ -253,7 +254,7 @@ export async function finish(u: User, id: string) {
 async function storeMinutes(id: string, minutes: MinutesT, cost: number, kept: { key: string }[]) {
 	const d = await db();
 	const used = new Set(kept.map(k => k.key));
-	const fresh = buildActions(minutes).map(a => {
+	const fresh = buildActions(minutes, id).map(a => {
 		if (!used.has(a.key) || a.key === "EMAIL") { used.add(a.key); return a; }
 		const prefix = a.key.replace(/\d+$/, ""); let n = 1;
 		while (used.has(`${prefix}${n}`)) n++;
@@ -310,11 +311,18 @@ export async function putHints(u: User, b: Partial<Hints> | null) {
 	return { people: people.length, employers: employers.length };
 }
 
-function buildActions(mn: MinutesT) {
+// The recap email ends with a link to the meeting and a "*Claude generated" line, just above "Thanks,".
+export function recapWithFooter(body: string, id: string) {
+	const link = `${appOrigin()}/#/m/${encodeURIComponent(id)}`;
+	const main = body.replace(/\s*Thanks,?\s*$/i, "").trimEnd();
+	return `${main}\n\nMeeting notes: ${link}\n\n*Claude generated\n\nThanks,`;
+}
+
+function buildActions(mn: MinutesT, id: string) {
 	const out: { key: string; type: string; data: unknown }[] = [];
 	for (const a of mn.action_items) out.push({ key: a.id, type: "task", data: a });
 	mn.follow_up_meetings.forEach((f, i) => out.push({ key: `F${i + 1}`, type: "meeting", data: f }));
-	out.push({ key: "EMAIL", type: "email", data: { subject: mn.recap_email_subject, body: mn.recap_email_body } });
+	out.push({ key: "EMAIL", type: "email", data: { subject: mn.recap_email_subject, body: recapWithFooter(mn.recap_email_body, id) } });
 	return out;
 }
 
@@ -326,7 +334,7 @@ export async function listMeetings(u: User, limit = 100, status?: string) {
 	const o = org();
 	return r.results.filter(m => canSee(u, m) && (!status || m.status === status)).slice(0, limit)
 		.map(m => { const { viewers: _v, created_by: _c, participants: _p, ...rest } = m;
-			return { ...rest, participants: participantsOf(m), access: accessInfo(o, m) }; });
+			return { ...rest, participants: participantsOf(m), access: accessInfo(o, m), can_manage: canManage(u, m) }; });
 }
 
 export async function getMeeting(u: User, id: string) {
@@ -398,6 +406,17 @@ export async function updateAction(u: User, id: string, key: string, b: Record<s
 	if (status === "done" && !data.done_at) { data.done_at = new Date().toISOString(); data.done_in = "app"; }
 	if (status !== "done" && row.status === "done") { data.done_at = ""; data.done_in = ""; }
 	if (DONE_STATUSES.includes(status) && !data.done_at) data.done_at = new Date().toISOString();
+	// Accepting a recap email puts it straight into the accepter's Outlook Drafts (never sent from here).
+	if (row.type === "email" && status === "approved" && row.status !== "approved" && mailOn()) {
+		const mailbox = u.email.includes("@") ? u.email : m.created_by;
+		const to = Array.isArray(data.to) && data.to.length ? data.to as string[]
+			: participantsOf(m).filter(p => !p.guest && p.email && p.email !== mailbox).map(p => p.email!);
+		try {
+			Object.assign(data, await outlookDraft(d, mailbox, { subject: data.subject || m.title, body: data.body || "", to, draft_id: data.draft_id }));
+			Object.assign(data, { draft_error: "", drafted_in: mailbox, to, done_at: new Date().toISOString() });
+			status = "draft";
+		} catch (e) { data.draft_error = e instanceof Error ? e.message : String(e); }
+	}
 	const changed = status !== row.status || JSON.stringify(data) !== before;
 	if (changed) data.rev = Number(data.rev || 0) + 1;   // the sync compares this with the last version it pushed
 	await d.prepare("UPDATE actions SET status=?, data=? WHERE meeting_id=? AND key=?").bind(status, JSON.stringify(data), id, key).run();

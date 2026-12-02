@@ -66,6 +66,7 @@ The Worker does almost no CPU work, which keeps it inside the free plan's limits
 | Laptop sleeps or the phone locks | Timers and audio both pause while asleep, so a 10+ minute gap means it slept; the recording stops on wake |
 | Very long recording | Every recording stops at 4 hours |
 | Tab closed, laptop never reopened | The 15-minute cron writes the minutes for any meeting with no new audio for 2 hours |
+| Paused and forgotten | **Pause** keeps nothing and stops the timer; a pause longer than 90 minutes ends the recording (before the 2-hour server rule would) |
 
 Silent minutes are left out of the minutes, and the page checks the meeting first so the minutes are never written twice.
 
@@ -101,6 +102,16 @@ A proposed task isn't anyone's job until its owner accepts it.
 - **Structured output, not free text.** Claude returns a validated schema (Zod / Pydantic), so every
   action item has a task, owner, ISO due date, priority and the exact quote it came from. Relative dates
   ("by Thursday", "next Tuesday") are resolved against the meeting date.
+- **Pause, share, delete.** **Pause** during a recording keeps nothing until Resume (a break, an off-the-record moment).
+  **Share** on a meeting copies its link (only people who can see the meeting can open it), copies the notes as text,
+  opens an email with the notes addressed to the staff who attended, downloads a .txt, or opens a clean page to print
+  or save as PDF. **Delete meeting** (the person who recorded it, or a manager) removes the transcript, minutes and
+  items for good, and takes accepted tasks back out of Zoho and the Time Task Plan.
+- **Recap email straight to Drafts.** Accepting a meeting's recap email creates it as a draft in the accepter's own
+  Outlook (Microsoft Graph, Aptos 12), addressed to the staff who attended, ending with the meeting link and a
+  "*Claude generated" line. Nothing is sent by the app. It needs the Graph app to hold **Application Mail.ReadWrite**
+  through Exchange RBAC for Applications, scoped to a group of staff mailboxes (never a tenant-wide Mail permission in
+  Entra); until then Accept still works and shows why no draft was made.
 - **Private meetings.** When someone taps Record, a popup asks who can see the notes: everyone on staff (the
   default, for staff meetings) or only the people they pick (1:1s, small meetings). Leadership can always see
   everything. The server enforces it on every request; a hidden meeting looks the same as one that doesn't exist.

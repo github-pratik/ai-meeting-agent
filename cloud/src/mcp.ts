@@ -97,7 +97,7 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "delete_meeting", annotations: { destructiveHint: true },
-		description: "Permanently delete a meeting with its transcript, minutes and actions. Cannot be undone; confirm with the user first.",
+		description: "Permanently delete a meeting with its transcript, minutes and actions (accepted tasks are removed from Zoho and the Time Task Plan). Cannot be undone; confirm with the user first.",
 		inputSchema: { type: "object", required: ["id"], properties: id },
 		run: (u, a) => deleteMeeting(u, a.id),
 	},
