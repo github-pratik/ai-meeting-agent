@@ -115,3 +115,88 @@ export async function writeMinutes(apiKey: string, ...args: Parameters<typeof mi
 	const cost = res.usage.input_tokens * 4 / 1e6 + res.usage.output_tokens * 20 / 1e6;
 	return { minutes: res.parsed_output as MinutesT, cost, model: res.model };
 }
+
+// ---------- Open model (no Claude tokens) ----------
+// gpt-oss-120b (open weights) on Cloudflare Workers AI through the Worker's AI binding: no extra key, about
+// $0.35 per M input / $0.75 per M output tokens (a 1-hour meeting is roughly 1-2 cents). Groq hosts the same model
+// and is tried if Workers AI fails, when GROQ_API_KEY is set.
+export const OPEN_MODEL = "@cf/openai/gpt-oss-120b";
+const GROQ_OPEN_MODEL = "openai/gpt-oss-120b";
+type Msg = { role: "system" | "user" | "assistant"; content: string };
+
+function replyText(out: any): string {
+	if (typeof out === "string") return out;
+	const c = out?.choices?.[0]?.message?.content ?? out?.response ?? out?.output_text;
+	if (typeof c === "string") return c;
+	if (c && typeof c === "object") return JSON.stringify(c);
+	// Responses-API shape: output[].content[].text
+	const parts = (out?.output || []).flatMap((o: any) => o?.content || []).map((p: any) => p?.text).filter(Boolean);
+	return parts.join("") || "";
+}
+function firstJson(text: string): unknown {
+	const t = text.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/, "").trim();
+	try { return JSON.parse(t); } catch { /* fall through */ }
+	const a = t.indexOf("{"), b = t.lastIndexOf("}");
+	if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch { /* fall through */ } }
+	return null;
+}
+async function runOpen(ai: Ai, groqKey: string | undefined, messages: Msg[]) {
+	let cfErr = "";
+	try {
+		const out: any = await (ai as any).run(OPEN_MODEL, { messages, max_tokens: 16000, temperature: 0.2, reasoning: { effort: "high" } });
+		const text = replyText(out);
+		if (text) return { text, inTok: out?.usage?.prompt_tokens || 0, outTok: out?.usage?.completion_tokens || 0, model: OPEN_MODEL };
+		cfErr = "empty reply";
+	} catch (e) { cfErr = e instanceof Error ? e.message : String(e); }
+	if (!groqKey) throw new Error(`Workers AI: ${cfErr}`);
+	const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+		method: "POST", headers: { authorization: `Bearer ${groqKey}`, "content-type": "application/json" },
+		body: JSON.stringify({ model: GROQ_OPEN_MODEL, messages, temperature: 0.2, max_completion_tokens: 16000, reasoning_effort: "high", response_format: { type: "json_object" } }),
+	});
+	if (!r.ok) throw new Error(`Workers AI: ${cfErr}; Groq ${r.status}: ${(await r.text()).slice(0, 200)}`);
+	const j: any = await r.json();
+	return { text: replyText(j), inTok: j?.usage?.prompt_tokens || 0, outTok: j?.usage?.completion_tokens || 0, model: GROQ_OPEN_MODEL };
+}
+
+// Open models over-assign owners. Keep an owner only if their name (or an alias) is actually heard around that
+// moment in the transcript or in the item's quote; inferred owners only with 4 or fewer attendees (same rule as the
+// prompt). Anything else becomes Unassigned so staff decide, rather than trusting a guess.
+const secsOf = (t: string) => { const [h, m, s] = (t || "").split(":").map(Number); return [h, m, s].some(isNaN) ? -1 : h * 3600 + m * 60 + s; };
+function checkOwners(mn: MinutesT, org: Org, pieces: { start_s: number; text: string }[], attendeeCount: number) {
+	for (const a of mn.action_items) {
+		if (a.owner_basis === "none" || a.owner === "Unassigned") { a.owner = "Unassigned"; a.owner_basis = "none"; continue; }
+		if (a.owner_basis === "inferred") { if (attendeeCount === 0 || attendeeCount > 4) { a.owner = "Unassigned"; a.owner_basis = "none"; } continue; }
+		const base = a.owner.replace(/\s*\(.*\)\s*$/, "").trim();
+		const staff = org.staff.find(s => s.name.toLowerCase() === base.toLowerCase());
+		const names = [base.split(/\s+/)[0], ...(staff?.aliases || [])].filter(n => n && n.length > 1);
+		const t = secsOf(a.timestamp);
+		const near = pieces.filter(p => t < 0 || (p.start_s >= t - 120 && p.start_s <= t + 60)).map(p => p.text).join(" ");
+		const hay = `${a.quote} ${t < 0 ? "" : near}`.toLowerCase();
+		const heard = names.some(n => new RegExp(`\\b${n.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`).test(hay));
+		if (!heard) { a.owner = "Unassigned"; a.owner_basis = "none"; }
+	}
+	// The recap is plain text (Outlook drafts render it); open models like to add markdown.
+	mn.recap_email_body = mn.recap_email_body.replace(/\*\*(.+?)\*\*/g, "$1").replace(/^#{1,6}\s+/gm, "");
+	return mn;
+}
+
+export async function writeMinutesOpen(ai: Ai, groqKey: string | undefined, ...args: Parameters<typeof minutesBrief>) {
+	const brief = minutesBrief(...args);
+	const { $schema: _s, ...schema } = minutesSchema() as Record<string, unknown>;
+	const messages: Msg[] = [
+		{ role: "system", content: `${brief.system}\n\nReply with ONE JSON object and nothing else (no prose, no code fences). It must match this JSON Schema exactly; use "" or [] when there is nothing to put:\n${JSON.stringify(schema)}` },
+		{ role: "user", content: brief.user },
+	];
+	let cost = 0, problem = "";
+	for (let attempt = 0; attempt < 2; attempt++) {
+		const msgs: Msg[] = attempt ? [...messages, { role: "user", content: `Your last reply could not be used (${problem}). Reply again with only the corrected JSON object.` }] : messages;
+		const r = await runOpen(ai, groqKey, msgs);
+		cost += r.inTok * 0.35 / 1e6 + r.outTok * 0.75 / 1e6;
+		const obj = firstJson(r.text);
+		if (!obj) { problem = "not valid JSON"; continue; }
+		const parsed = Minutes.safeParse(obj);
+		if (parsed.success) return { minutes: checkOwners(parsed.data as MinutesT, args[0], args[3], (args[5] || []).length), cost, model: r.model };
+		problem = parsed.error.issues.slice(0, 5).map(i => `${i.path.join(".")}: ${i.message}`).join("; ");
+	}
+	throw new Error(`Open model gave unusable minutes: ${problem}`);
+}

@@ -211,12 +211,20 @@ Tools: `list_meetings`, `get_meeting`, `get_transcript`, `list_approved_actions`
 `minutes_queue`, `get_minutes_brief`, `save_minutes`, `set_meeting_access`, `update_meeting`, `delete_meeting`, `list_staff`,
 `save_staff`, `remove_staff`, `make_sign_in_link`, `get_name_hints`, `set_name_hints`, `sync_now`, `app_status`.
 
-**Who writes the minutes (`MINUTES_MODE`).** With `claude-code` (the default) a stopped meeting shows
-"minutes coming" and waits in a queue. A scheduled Claude Code task, running on your Claude subscription, checks the
-queue every 30 minutes on weekdays: `minutes_queue` → `get_minutes_brief` (the same instructions, name hints and JSON
-schema the API path uses) → writes the minutes → `save_minutes`, which validates them against the schema. The
-computer running Claude Code has to be on. Set `MINUTES_MODE` to `api` (with `ANTHROPIC_API_KEY`) to have the Worker
-call the Claude API itself and get minutes about 15 seconds after Stop.
+**Who writes the minutes (`MINUTES_MODE`).** Three options:
+- `open` (the default): the Worker writes the minutes itself with **gpt-oss-120b**, an open-weights model on
+  Cloudflare Workers AI, through the same `AI` binding Whisper uses (no extra key). Groq's hosted gpt-oss-120b is the
+  backup when `GROQ_API_KEY` is set. Roughly 1-2 cents and 2 minutes per hour of meeting. Open models assign owners
+  too eagerly, so a code check (`checkOwners`) clears any owner whose name is not actually heard near that task, and
+  inferred owners are only kept with 4 or fewer attendees.
+- `claude-code`: a stopped meeting shows "minutes coming" and waits in a queue. A scheduled Claude Code task, running
+  on your Claude subscription, checks the queue: `minutes_queue` → `get_minutes_brief` (the same instructions, name
+  hints and JSON schema every path uses) → writes the minutes → `save_minutes`, which validates them against the
+  schema. The computer running Claude Code has to be on.
+- `api` (with `ANTHROPIC_API_KEY`): the Worker calls the Claude API itself and minutes arrive about 15 seconds after Stop.
+
+To compare paths on a real meeting without saving anything, an admin can call
+`POST /api/meetings/<id>/preview-minutes` (optionally `?mode=api`).
 A typical run: list approved items → create each one in the CRM or Outlook (with the user's OK) → `update_action`
 marks it done, and the web page shows it.
 
