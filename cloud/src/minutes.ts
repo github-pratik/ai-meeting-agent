@@ -119,7 +119,8 @@ export async function writeMinutes(apiKey: string, ...args: Parameters<typeof mi
 // ---------- Open model (no Claude tokens) ----------
 // gpt-oss-120b (open weights) on Cloudflare Workers AI through the Worker's AI binding: no extra key, about
 // $0.35 per M input / $0.75 per M output tokens (a 1-hour meeting is roughly 1-2 cents). Groq hosts the same model
-// and is tried if Workers AI fails, when GROQ_API_KEY is set.
+// and is tried if Workers AI fails, when GROQ_API_KEY is set. Groq's free tier caps a request at 8,000 tokens a
+// minute, so it only rescues short meetings; longer ones are retried hourly by the sweep (see retryFailedMinutes).
 export const OPEN_MODEL = "@cf/openai/gpt-oss-120b";
 const GROQ_OPEN_MODEL = "openai/gpt-oss-120b";
 type Msg = { role: "system" | "user" | "assistant"; content: string };
@@ -140,22 +141,27 @@ function firstJson(text: string): unknown {
 	if (a >= 0 && b > a) { try { return JSON.parse(t.slice(a, b + 1)); } catch { /* fall through */ } }
 	return null;
 }
-async function runOpen(ai: Ai, groqKey: string | undefined, messages: Msg[]) {
+// $ per million tokens [input, output] for cost display; unknown models show 0.
+const PRICES: Record<string, [number, number]> = { "@cf/openai/gpt-oss-120b": [0.35, 0.75] };
+async function runOpen(ai: Ai, groqKey: string | undefined, messages: Msg[], model = OPEN_MODEL) {
 	let cfErr = "";
 	try {
-		const out: any = await (ai as any).run(OPEN_MODEL, { messages, max_tokens: 16000, temperature: 0.2, reasoning: { effort: "high" } });
+		const opts = model.includes("gpt-oss")
+			? { messages, max_tokens: 16000, temperature: 0.2, reasoning: { effort: "high" } }
+			: { messages, max_completion_tokens: 16000, temperature: 0.2, reasoning_effort: "high" };
+		const out: any = await (ai as any).run(model, opts);
 		const text = replyText(out);
-		if (text) return { text, inTok: out?.usage?.prompt_tokens || 0, outTok: out?.usage?.completion_tokens || 0, model: OPEN_MODEL };
+		if (text) return { text, inTok: out?.usage?.prompt_tokens || 0, outTok: out?.usage?.completion_tokens || 0, model };
 		cfErr = "empty reply";
 	} catch (e) { cfErr = e instanceof Error ? e.message : String(e); }
 	if (!groqKey) throw new Error(`Workers AI: ${cfErr}`);
 	const r = await fetch("https://api.groq.com/openai/v1/chat/completions", {
 		method: "POST", headers: { authorization: `Bearer ${groqKey}`, "content-type": "application/json" },
-		body: JSON.stringify({ model: GROQ_OPEN_MODEL, messages, temperature: 0.2, max_completion_tokens: 16000, reasoning_effort: "high", response_format: { type: "json_object" } }),
+		body: JSON.stringify({ model: GROQ_OPEN_MODEL, messages, temperature: 0.2, max_completion_tokens: 8000, reasoning_effort: "medium" }),
 	});
 	if (!r.ok) throw new Error(`Workers AI: ${cfErr}; Groq ${r.status}: ${(await r.text()).slice(0, 200)}`);
 	const j: any = await r.json();
-	return { text: replyText(j), inTok: j?.usage?.prompt_tokens || 0, outTok: j?.usage?.completion_tokens || 0, model: GROQ_OPEN_MODEL };
+	return { text: replyText(j), inTok: j?.usage?.prompt_tokens || 0, outTok: j?.usage?.completion_tokens || 0, model: `groq:${GROQ_OPEN_MODEL}` };
 }
 
 // Open models over-assign owners. Keep an owner only if their name (or an alias) is actually heard around that
@@ -180,18 +186,19 @@ function checkOwners(mn: MinutesT, org: Org, pieces: { start_s: number; text: st
 	return mn;
 }
 
-export async function writeMinutesOpen(ai: Ai, groqKey: string | undefined, ...args: Parameters<typeof minutesBrief>) {
+export async function writeMinutesOpen(ai: Ai, groqKey: string | undefined, model: string, ...args: Parameters<typeof minutesBrief>) {
 	const brief = minutesBrief(...args);
 	const { $schema: _s, ...schema } = minutesSchema() as Record<string, unknown>;
 	const messages: Msg[] = [
-		{ role: "system", content: `${brief.system}\n\nReply with ONE JSON object and nothing else (no prose, no code fences). It must match this JSON Schema exactly; use "" or [] when there is nothing to put:\n${JSON.stringify(schema)}` },
+		{ role: "system", content: `${brief.system}\n\nBe thorough with action_items: go through the transcript from start to end, section by section, and capture every request someone agreed to, every "I'll / we'll / let me / can you" commitment, and every follow-up someone took on (including guests from outside companies). Missing a real task is worse than listing a borderline one, because staff review and skip extras. Still never invent a task or an owner.\n\nReply with ONE JSON object and nothing else (no prose, no code fences). It must match this JSON Schema exactly; use "" or [] when there is nothing to put:\n${JSON.stringify(schema)}` },
 		{ role: "user", content: brief.user },
 	];
 	let cost = 0, problem = "";
 	for (let attempt = 0; attempt < 2; attempt++) {
 		const msgs: Msg[] = attempt ? [...messages, { role: "user", content: `Your last reply could not be used (${problem}). Reply again with only the corrected JSON object.` }] : messages;
-		const r = await runOpen(ai, groqKey, msgs);
-		cost += r.inTok * 0.35 / 1e6 + r.outTok * 0.75 / 1e6;
+		const r = await runOpen(ai, groqKey, msgs, model || OPEN_MODEL);
+		const [pi, po] = PRICES[r.model] || PRICES[OPEN_MODEL];
+		cost += r.inTok * pi / 1e6 + r.outTok * po / 1e6;
 		const obj = firstJson(r.text);
 		if (!obj) { problem = "not valid JSON"; continue; }
 		const parsed = Minutes.safeParse(obj);

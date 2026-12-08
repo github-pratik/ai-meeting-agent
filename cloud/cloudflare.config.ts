@@ -13,6 +13,7 @@ export default defineConfig({
 			DB: bindings.d1({ name: "meeting-agent-db" }),     // meetings, transcript pieces, minutes, approvals
 			ANTHROPIC_API_KEY: bindings.secret(),             // Claude API, only used when MINUTES_MODE is "api"
 			MINUTES_MODE: bindings.text("open"),              // "open" = gpt-oss-120b on Workers AI (default); "claude-code" = Claude Code via MCP; "api" = Claude API
+			OPEN_MODEL: bindings.text("@cf/openai/gpt-oss-120b"),  // Workers AI model for MINUTES_MODE "open"
 			ORG_CONFIG: bindings.secret(),                    // JSON: org_name, org_description, staff[{name, email, access}], vocabulary[]
 			ZOHO_CLIENT_ID: bindings.secret(),                // Zoho API console "server-based" client, for staff sign-in
 			ZOHO_CLIENT_SECRET: bindings.secret(),
