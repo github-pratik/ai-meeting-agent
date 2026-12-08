@@ -222,9 +222,9 @@ const minutesMode = () => {
 	if (m === "api" && !env.ANTHROPIC_API_KEY) return "claude-code";
 	return m === "api" || m === "claude-code" ? m : "open";
 };
-async function writeWith(mode: string, ...args: Parameters<typeof minutesBrief>) {
+async function writeWith(mode: string, model: string | undefined, ...args: Parameters<typeof minutesBrief>) {
 	return mode === "api" ? writeMinutes(env.ANTHROPIC_API_KEY, ...args)
-		: writeMinutesOpen(env.AI, (env as any).GROQ_API_KEY || undefined, ...args);
+		: writeMinutesOpen(env.AI, (env as any).GROQ_API_KEY || undefined, model || (env as any).OPEN_MODEL || "", ...args);
 }
 
 async function transcriptOf(id: string) {
@@ -254,11 +254,11 @@ export async function finish(u: User, id: string) {
 	await d.prepare("UPDATE meetings SET status='processing', error=NULL WHERE id=?").bind(id).run();
 	try {
 		const kept = await keptActions(id);
-		const { minutes, cost } = await writeWith(mode, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(kept));
+		const { minutes, cost } = await writeWith(mode, undefined, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(kept));
 		return await storeMinutes(id, minutes, cost, kept);
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
-		await d.prepare("UPDATE meetings SET status='error', error=? WHERE id=?").bind(msg.slice(0, 500), id).run();
+		await d.prepare("UPDATE meetings SET status='error', error=? WHERE id=?").bind(`Minutes failed: ${msg}`.slice(0, 500), id).run();
 		throw new HttpError(502, `Minutes failed: ${msg}`);
 	}
 }
@@ -288,13 +288,13 @@ export async function minutesQueue(u: User) {
 		.map(m => ({ id: m.id, title: m.title, date: m.date, status: m.status }));
 }
 // Admin test: write minutes for a meeting with the open model (or ?mode=api) and return them WITHOUT saving.
-export async function previewMinutes(u: User, id: string, mode = "open") {
+export async function previewMinutes(u: User, id: string, mode = "open", model?: string) {
 	if (!u.admin) throw new HttpError(403, "Admins only");
 	const m = await loadMeeting(u, id);
 	const pieces = await transcriptOf(id);
 	if (!pieces.length) throw new HttpError(400, "This meeting has no transcript.");
 	const t = Date.now();
-	const r = await writeWith(mode, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), []);
+	const r = await writeWith(mode, model, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), []);
 	return { ...r, seconds: Math.round((Date.now() - t) / 1000) };
 }
 export async function getMinutesBrief(u: User, id: string) {
@@ -574,7 +574,7 @@ async function api(req: Request, u: User, p: string) {
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/pieces\/(\d+)$/)) && req.method === "POST") return addPiece(req, u, m[1], Number(m[2]));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/finish$/)) && req.method === "POST") return json(await finish(u, m[1]));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/preview-minutes$/)) && req.method === "POST")
-		return json(await previewMinutes(u, m[1], new URL(req.url).searchParams.get("mode") || "open"));
+		{ const q = new URL(req.url).searchParams; return json(await previewMinutes(u, m[1], q.get("mode") || "open", q.get("model") || undefined)); }
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/actions\/([\w-]+)$/)) && req.method === "POST") return json(await updateAction(u, m[1], m[2], await body()));
 	return err("Unknown route", 404);
 }
@@ -591,10 +591,23 @@ async function finishStale() {
 	return finished;
 }
 
+// Minutes that failed on the model (e.g. Workers AI's free daily allowance ran out, it resets at 00:00 UTC):
+// try again once an hour (the first sweep of each hour) for meetings up to 3 days old, 3 at a time.
+async function retryFailedMinutes() {
+	if (minutesMode() === "claude-code" || new Date().getUTCMinutes() >= 15) return 0;
+	const failed = (await (await db()).prepare(`SELECT id FROM meetings WHERE status = 'error' AND error LIKE 'Minutes failed:%'
+		AND created_at > ? ORDER BY created_at DESC LIMIT 3`).bind(Date.now() - 3 * 86400_000).all<{ id: string }>()).results;
+	const robot: User = { email: "auto-retry", name: "Auto retry", all: true, admin: false };
+	let ok = 0;
+	for (const { id } of failed) { try { await finish(robot, id); ok++; } catch (e) { console.error("minutes retry", id, e); } }
+	return ok;
+}
+
 export async function runSweep() {
 	await loadStaff();
 	const auto_finished = await finishStale();
-	return { ...(await sweep(await db(), org())), auto_finished };
+	const minutes_retried = await retryFailedMinutes();
+	return { ...(await sweep(await db(), org())), auto_finished, minutes_retried };
 }
 
 export default {

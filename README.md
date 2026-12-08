@@ -217,6 +217,9 @@ Tools: `list_meetings`, `get_meeting`, `get_transcript`, `list_approved_actions`
   backup when `GROQ_API_KEY` is set. Roughly 1-2 cents and 2 minutes per hour of meeting. Open models assign owners
   too eagerly, so a code check (`checkOwners`) clears any owner whose name is not actually heard near that task, and
   inferred owners are only kept with 4 or fewer attendees.
+  On Cloudflare's free Workers plan only gpt-oss-class models are available (set `OPEN_MODEL` to try another
+  Workers AI model on the paid plan). Groq's free tier caps a request at 8,000 tokens a minute, so the backup only
+  rescues short meetings; minutes that fail are retried automatically once an hour for 3 days.
 - `claude-code`: a stopped meeting shows "minutes coming" and waits in a queue. A scheduled Claude Code task, running
   on your Claude subscription, checks the queue: `minutes_queue` → `get_minutes_brief` (the same instructions, name
   hints and JSON schema every path uses) → writes the minutes → `save_minutes`, which validates them against the
