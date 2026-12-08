@@ -1,7 +1,7 @@
 /// <reference types="vite/client" />
 import { env } from "cloudflare:workers";
 import page from "./page.html?raw";
-import { Minutes, minutesBrief, minutesSchema, writeMinutes, type Hints, type MinutesT, type Org } from "./minutes";
+import { Minutes, minutesBrief, minutesSchema, writeMinutes, writeMinutesOpen, type Hints, type MinutesT, type Org } from "./minutes";
 import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, makeSignLink, signLink, staffByEmail, type User } from "./auth";
 import { handleMcp } from "./mcp";
 import { mailOn, outlookDraft, sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
@@ -211,10 +211,21 @@ async function groqTranscribe(audioB64: string, prompt: string) {
 	throw new Error(last);
 }
 
-// Who writes the minutes. "claude-code" (default): the meeting waits in a queue and Claude Code, on the team's Claude
-// subscription, writes them through the MCP tools get_minutes_brief / save_minutes (a scheduled task checks the queue).
-// "api": the Worker calls the Claude API itself, which needs ANTHROPIC_API_KEY and API credit.
-const apiMinutes = () => (env.MINUTES_MODE as string) === "api" && !!env.ANTHROPIC_API_KEY;
+// Who writes the minutes (MINUTES_MODE):
+// "open" (default): the Worker calls gpt-oss-120b, an open-weights model on Cloudflare Workers AI (Groq as backup).
+//   No Claude tokens; about 1-2 cents a meeting.
+// "claude-code": the meeting waits in a queue and Claude Code writes them through the MCP tools
+//   get_minutes_brief / save_minutes (uses the team's Claude subscription).
+// "api": the Worker calls the Claude API itself (needs ANTHROPIC_API_KEY and API credit).
+const minutesMode = () => {
+	const m = (env.MINUTES_MODE as string) || "open";
+	if (m === "api" && !env.ANTHROPIC_API_KEY) return "claude-code";
+	return m === "api" || m === "claude-code" ? m : "open";
+};
+async function writeWith(mode: string, ...args: Parameters<typeof minutesBrief>) {
+	return mode === "api" ? writeMinutes(env.ANTHROPIC_API_KEY, ...args)
+		: writeMinutesOpen(env.AI, (env as any).GROQ_API_KEY || undefined, ...args);
+}
 
 async function transcriptOf(id: string) {
 	return (await (await db()).prepare("SELECT start_s, text FROM pieces WHERE meeting_id = ? ORDER BY idx").bind(id)
@@ -235,14 +246,15 @@ export async function finish(u: User, id: string) {
 		await d.prepare("UPDATE meetings SET status='error', error=? WHERE id=?").bind("Nothing was heard in the recording.", id).run();
 		throw new HttpError(400, "Nothing was heard in the recording.");
 	}
-	if (!apiMinutes()) {
+	const mode = minutesMode();
+	if (mode === "claude-code") {
 		await d.prepare("UPDATE meetings SET status='waiting', error=NULL WHERE id=?").bind(id).run();
 		return { ok: true, waiting: true, message: "Queued: Claude Code will write the minutes." };
 	}
 	await d.prepare("UPDATE meetings SET status='processing', error=NULL WHERE id=?").bind(id).run();
 	try {
 		const kept = await keptActions(id);
-		const { minutes, cost } = await writeMinutes(env.ANTHROPIC_API_KEY, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(kept));
+		const { minutes, cost } = await writeWith(mode, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), keptTitlesOf(kept));
 		return await storeMinutes(id, minutes, cost, kept);
 	} catch (e) {
 		const msg = e instanceof Error ? e.message : String(e);
@@ -274,6 +286,16 @@ async function storeMinutes(id: string, minutes: MinutesT, cost: number, kept: {
 export async function minutesQueue(u: User) {
 	return (await listMeetings(u, 50)).filter(m => m.status === "waiting" || m.status === "error")
 		.map(m => ({ id: m.id, title: m.title, date: m.date, status: m.status }));
+}
+// Admin test: write minutes for a meeting with the open model (or ?mode=api) and return them WITHOUT saving.
+export async function previewMinutes(u: User, id: string, mode = "open") {
+	if (!u.admin) throw new HttpError(403, "Admins only");
+	const m = await loadMeeting(u, id);
+	const pieces = await transcriptOf(id);
+	if (!pieces.length) throw new HttpError(400, "This meeting has no transcript.");
+	const t = Date.now();
+	const r = await writeWith(mode, org(), m.title, m.date, pieces, await getHints(), participantsOf(m), []);
+	return { ...r, seconds: Math.round((Date.now() - t) / 1000) };
 }
 export async function getMinutesBrief(u: User, id: string) {
 	const m = await loadMeeting(u, id);
@@ -551,6 +573,8 @@ async function api(req: Request, u: User, p: string) {
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/access$/)) && req.method === "POST") return json(await setAccess(u, m[1], await body()));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/pieces\/(\d+)$/)) && req.method === "POST") return addPiece(req, u, m[1], Number(m[2]));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/finish$/)) && req.method === "POST") return json(await finish(u, m[1]));
+	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/preview-minutes$/)) && req.method === "POST")
+		return json(await previewMinutes(u, m[1], new URL(req.url).searchParams.get("mode") || "open"));
 	if ((m = p.match(/^\/api\/meetings\/([\w-]+)\/actions\/([\w-]+)$/)) && req.method === "POST") return json(await updateAction(u, m[1], m[2], await body()));
 	return err("Unknown route", 404);
 }

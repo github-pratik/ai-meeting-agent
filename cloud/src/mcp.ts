@@ -57,7 +57,7 @@ const TOOLS: Tool[] = [
 	},
 	{
 		name: "regenerate_minutes", annotations: { destructiveHint: true },
-		description: "Put a meeting back in the minutes queue (status waiting) so its minutes get written again from the transcript, then write them with get_minutes_brief + save_minutes. Replaces pending/approved/skipped actions; items already created or sent are kept.",
+		description: "Write a meeting's minutes again from the transcript. With MINUTES_MODE \"open\" (default) the Worker writes them itself with the open model; with \"claude-code\" the meeting goes back in the queue (status waiting) for get_minutes_brief + save_minutes. Replaces pending/approved/skipped actions; items already created or sent are kept.",
 		inputSchema: { type: "object", required: ["id"], properties: id },
 		run: (u, a) => finish(u, a.id),
 	},
