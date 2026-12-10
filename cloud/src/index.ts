@@ -4,7 +4,7 @@ import page from "./page.html?raw";
 import { Minutes, minutesBrief, minutesSchema, writeMinutes, writeMinutesOpen, type Hints, type MinutesT, type Org } from "./minutes";
 import { callback, currentUser, desktopHandoff, desktopLogout, login, logout, makeSignLink, signLink, staffByEmail, type User } from "./auth";
 import { handleMcp } from "./mcp";
-import { mailOn, outlookDraft, sheetOn, sweep, syncAction, unsyncMeeting, zohoOn } from "./sync";
+import { mailOn, outlookDraft, sheetOn, sweep, syncAction, tidyDaily, tidySheets, unsyncMeeting, zohoOn } from "./sync";
 
 const WHISPER = "@cf/openai/whisper-large-v3-turbo";
 export const json = (data: unknown, status = 200) => Response.json(data, { status });
@@ -25,6 +25,7 @@ const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT, exp INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS sign_links (token_hash TEXT PRIMARY KEY, email TEXT, created_by TEXT, created_at INTEGER, expires_at INTEGER)`,
 	`CREATE TABLE IF NOT EXISTS staff_list (id INTEGER PRIMARY KEY CHECK (id = 1), data TEXT, updated_at INTEGER, updated_by TEXT)`,
+	`CREATE TABLE IF NOT EXISTS sheet_done (tab TEXT, key TEXT, first_done INTEGER, PRIMARY KEY (tab, key))`,
 ];
 // Columns added after the first release; existing meetings default to "everyone".
 const MEETING_COLUMNS: Record<string, string> = {
@@ -607,7 +608,16 @@ export async function runSweep() {
 	await loadStaff();
 	const auto_finished = await finishStale();
 	const minutes_retried = await retryFailedMinutes();
-	return { ...(await sweep(await db(), org())), auto_finished, minutes_retried };
+	const out = { ...(await sweep(await db(), org())), auto_finished, minutes_retried };
+	try { if (await tidyDaily(await db())) return { ...out, sheet_tidied: true }; }
+	catch (e) { console.error("tidy", e); }
+	return out;
+}
+/** Admins: hide finished Time Task Plan rows now (dry_run, the default, lists what would change). */
+export async function tidyNow(u: User, b: Record<string, unknown>) {
+	if (!u.admin) throw new HttpError(403, "Admins only");
+	return tidySheets(await db(), { dryRun: b.dry_run !== false, testText: typeof b.test_text === "string" ? b.test_text : undefined,
+		testDays: typeof b.test_days === "number" ? b.test_days : undefined });
 }
 
 export default {

@@ -83,7 +83,12 @@ A proposed task isn't anyone's job until its owner accepts it.
   accepted follow-up meetings become Zoho calendar events with the staff invited.
 - **Done flows both ways.** Mark it done in the app or close it in Zoho; a 15-minute Cloudflare cron pulls completions back
   and updates the sheet. It also retries anything that failed.
-- **Safe by design.** The app owns one small table per tab and never touches rows people typed. Each item syncs one at a
+- **Finished rows tidy themselves (opt-in per tab).** For tabs listed in `TTP_CLEANUP_TABS`, a daily pass (first sweep
+  after 11:00 UTC) hides every row marked Done, both people's own rows (status column headed "Update" or "Status") and the
+  app's task rows, and deletes the whole row 30 days later. People's rows count from the day the pass first sees them Done
+  (kept in D1); app rows count from when the task was done, and a deleted task is flagged so the sync never writes it back.
+  Set a row back from Done and it reappears. Admins can run it by hand with the `tidy_sheet` MCP tool (dry run by default).
+- **Safe by design.** Apart from that opt-in tidy, the app owns one small table per tab and never touches rows people typed. Each item syncs one at a
   time (a short lock plus a version number), writes back only its own fields, and every Excel change runs in one workbook
   session so reads see the latest writes. Microsoft access is an Entra app with `Sites.Selected`, granted write on one
   SharePoint site only; Zoho access is a Self Client limited to Tasks, Events and reading users.

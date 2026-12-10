@@ -4,7 +4,7 @@
 // Auth: the admin key (x-admin-key or "Authorization: Bearer <key>"). Staff sessions can't use it.
 import type { User } from "./auth";
 import {
-	HttpError, approvedActions, runSweep, deleteMeeting, finish, getHints, getMeeting, listMeetings, putHints,
+	HttpError, approvedActions, runSweep, tidyNow, deleteMeeting, finish, getHints, getMeeting, listMeetings, putHints,
 	setAccess, staffList, updateAction, updateMeeting, db, teamList, saveStaff, removeStaff, staffSignLink, appOrigin, minutesQueue, getMinutesBrief, saveMinutes,
 } from "./index";
 
@@ -152,6 +152,13 @@ const TOOLS: Tool[] = [
 		description: "Run the Zoho / Time Task Plan sync immediately (it also runs every 15 minutes): retries failed or unsynced accepted items and pulls tasks completed in Zoho back into the app and the sheet.",
 		inputSchema: { type: "object", properties: {} },
 		run: async u => { if (!u.admin) throw new HttpError(403, "Admins only"); return runSweep(); },
+	},
+	{
+		name: "tidy_sheet",
+		description: "Tidy the Time Task Plan tabs listed in TTP_CLEANUP_TABS now (it also runs once a day): rows marked Done are hidden, and deleted 30 days after they were done. Defaults to dry_run (lists what would be hidden or deleted, changes nothing); pass dry_run: false to do it. test_text + test_days treat one typed row (exact task text) as that many days old, for testing the delete.",
+		inputSchema: { type: "object", properties: { dry_run: { type: "boolean" }, test_text: str("Task text of one typed row, for a test"),
+			test_days: { type: "number" } } },
+		run: (u, a) => tidyNow(u, a),
 	},
 	{
 		name: "app_status", annotations: { readOnlyHint: true },

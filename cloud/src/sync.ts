@@ -4,6 +4,7 @@
 //   skipped / undone   → Zoho task deleted, row removed;  meeting deleted → same for all its items
 //   marked done (app)  → Zoho task Completed, row "Done";  completed in Zoho → app + row "Done" (15-min sweep)
 //   accepted follow-up → Zoho CRM Event with the staff attendees invited
+//   tabs in TTP_CLEANUP_TABS → once a day, rows marked Done are hidden and deleted 30 days later (tidySheets below)
 // Each side is optional: with no Zoho or Microsoft keys set, that side is simply skipped.
 import { env } from "cloudflare:workers";
 import type { Org } from "./minutes";
@@ -259,7 +260,7 @@ const staffByName = (o: Org, name: string) => o.staff.find(s => s.name === name)
 const attendeeStaff = (o: Org, d: Data) => (d.attendees || []).map((a: string) =>
 	o.staff.find(s => s.name === a || s.name.split(" ")[0] === a.split(" ")[0] || (s.aliases || []).includes(a))).filter(Boolean) as Staff[];
 
-const SYNC_FIELDS = ["zoho_id", "zoho_kind", "zoho_owner_id", "sheet_tab", "sync_error", "synced_at", "synced_rev"];
+const SYNC_FIELDS = ["zoho_id", "zoho_kind", "zoho_owner_id", "sheet_tab", "sheet_purged_at", "sync_error", "synced_at", "synced_rev"];
 
 /** Bring one action in line with Zoho and the sheet. Runs one at a time per action (a short lock in its own row),
  *  always re-reads the latest version, writes back only its own fields, and goes again if the item changed meanwhile. */
@@ -331,13 +332,15 @@ async function syncOnce(db: D1Database, o: Org, m: MeetingInfo, a: ActionRow, op
 		if (sheetOn()) {
 			const sid = await openSession(db);
 			try {
-				const tab = want ? owner?.sheet_tab || "" : "";
+				// A done row the daily tidy deleted stays out of the sheet; reopening the task brings it back.
+				const purged = !!d.sheet_purged_at && a.status === "done";
+				const tab = want && !purged ? owner?.sheet_tab || "" : "";
 				if (d.sheet_tab && d.sheet_tab !== tab) { await removeRow(db, d.sheet_tab, ref, sid); d.sheet_tab = ""; }
 				if (opts.gone && owner?.sheet_tab && owner.sheet_tab !== d.sheet_tab) await removeRow(db, owner.sheet_tab, ref, sid);
 				if (tab) {
 					await upsertRow(db, tab, ref, [String(d.task || ""), d.due_date ? `'${prettyDate(d.due_date)}` : "", a.status === "done" ? "Done" : "To do",
 						d.priority || "Normal", `${m.title} (${m.date})`, link(m) ? `=HYPERLINK("${link(m)}","Open")` : "", ref], sid);
-					d.sheet_tab = tab;
+					d.sheet_tab = tab; d.sheet_purged_at = "";
 				}
 			} catch (e) { errors.push(e instanceof Error ? e.message : String(e)); }
 			finally { await closeSession(db, sid); }
@@ -401,4 +404,151 @@ export async function sweep(db: D1Database, o: Org) {
 		}
 	}
 	return out;
+}
+
+// ---------- daily tidy: hide finished rows, delete them 30 days later ----------
+// Only for tabs listed in TTP_CLEANUP_TABS (comma-separated). Two kinds of row:
+//   rows people typed (above the app's table): status column (header "Update" or "Status") = "Done". The day a row is
+//     first seen Done is kept in D1 (sheet_done); it is hidden at once and the whole row deleted after 30 days.
+//     Set it back to anything else and it is shown again.
+//   rows in the app's own task table: Status "Done" → hidden; 30 days after the task was done the row is deleted and the
+//     task marked sheet_purged_at so the sync never writes it back (reopening the task in the app brings it back).
+const KEEP_DAYS = 30, DAY = 86400e3;
+export const cleanupTabs = () => (env.TTP_CLEANUP_TABS || "").split(",").map(t => t.trim()).filter(Boolean);
+const norm = (v: unknown) => String(v ?? "").replace(/\s+/g, " ").trim().toLowerCase();
+const isDone = (v: unknown) => norm(v) === "done";
+const runs = (rows: number[]) => {   // [5,6,7,10] → [[5,7],[10,10]]
+	const out: [number, number][] = [];
+	for (const r of [...new Set(rows)].sort((a, b) => a - b)) {
+		const last = out[out.length - 1];
+		if (last && r === last[1] + 1) last[1] = r; else out.push([r, r]);
+	}
+	return out;
+};
+async function setHidden(db: D1Database, tab: string, rows: number[], hidden: boolean, sid: Sid) {
+	for (const [a, b] of runs(rows)) await graph(db, "PATCH", `${ws(tab)}/range(address='A${a}:A${b}')`, { rowHidden: hidden }, sid);
+}
+type TidyOpts = { dryRun?: boolean; testText?: string; testDays?: number };
+type Planned = { row: number; task: string; age_days: number };
+
+async function tidyTab(db: D1Database, tab: string, o: TidyOpts) {
+	const now = Date.now(), out = { tab, hide: [] as Planned[], delete: [] as Planned[], show: [] as Planned[], notes: [] as string[] };
+	const sid = o.dryRun ? undefined : await openSession(db);
+	try {
+		// Where the app's table starts; everything above its title row is people's own rows.
+		const name = tableName(tab);
+		const t = await graph(db, "GET", `/tables/${name}/range?$select=address`, undefined, sid);
+		const tm = String(t?.address || "").match(/!\$?[A-Z]+\$?(\d+):/);
+		const headRow = tm ? Number(tm[1]) : Infinity;
+		const used = await graph(db, "GET", `${ws(tab)}/usedRange(valuesOnly=true)?$select=address,values`, undefined, sid);
+		if (!used || used.notFound) throw new Error(`Sheet tab "${tab}" not found`);
+		const um = String(used.address || "").match(/!\$?([A-Z]+)\$?(\d+):\$?([A-Z]+)\$?(\d+)$/);
+		if (!um) throw new Error(`Sheet tab "${tab}": can't read the used range (${used.address})`);
+		const firstRow = Number(um[2]), lastCol = um[3];
+		const values = (used.values || []) as unknown[][];
+
+		// 1. rows people typed
+		let statusCol = -1, start = values.length;
+		for (let i = 0; i < values.length && firstRow + i < headRow - 1; i++) {
+			const j = values[i].findIndex(v => ["update", "status"].includes(norm(v)));
+			if (j >= 0) { statusCol = j; start = i + 1; break; }
+		}
+		if (statusCol < 0) out.notes.push("No 'Update' or 'Status' header above the task table; typed rows left alone.");
+		const seen = new Map(((await db.prepare("SELECT key, first_done FROM sheet_done WHERE tab = ?").bind(tab)
+			.all<{ key: string; first_done: number }>()).results).map(r => [r.key, r.first_done]));
+		const doneKeys = new Set<string>();
+		const typedDelete: { row: number; key: string }[] = [];
+		for (let i = start; statusCol >= 0 && i < values.length && firstRow + i < headRow - 1; i++) {
+			const row = firstRow + i, key = norm(values[i][0]), task = String(values[i][0] ?? "").trim();
+			if (!key) continue;
+			if (!isDone(values[i][statusCol])) {
+				if (seen.has(key)) out.show.push({ row, task, age_days: 0 });   // set back from Done: show it again
+				continue;
+			}
+			doneKeys.add(key);
+			let first = seen.get(key);
+			if (first === undefined) {
+				first = now;
+				if (!o.dryRun) await db.prepare("INSERT OR IGNORE INTO sheet_done (tab, key, first_done) VALUES (?, ?, ?)").bind(tab, key, now).run();
+			}
+			let age = (now - first) / DAY;
+			if (o.testText && key === norm(o.testText)) age = o.testDays ?? KEEP_DAYS;
+			const p = { row, task, age_days: Math.floor(age) };
+			if (age >= KEEP_DAYS) { out.delete.push(p); typedDelete.push({ row, key }); } else out.hide.push(p);
+		}
+
+		// 2. rows in the app's own table
+		const tableDelete: { index: number; ref: string; row: number }[] = [];
+		if (headRow !== Infinity) {
+			for (const r of await tableRows(db, name, sid)) {
+				if (!isDone(r.values[2])) continue;
+				const ref = String(r.values[HEADERS.length - 1] || ""), row = headRow + 1 + r.index, task = String(r.values[0] || "");
+				const cut = ref.lastIndexOf(":");
+				const a = cut > 0 ? await db.prepare("SELECT data FROM actions WHERE meeting_id = ? AND key = ?")
+					.bind(ref.slice(0, cut), ref.slice(cut + 1)).first<{ data: string }>() : null;
+				const doneAt = Date.parse(a ? JSON.parse(a.data).done_at || "" : "");
+				const age = Number.isFinite(doneAt) ? (now - doneAt) / DAY : 0;   // no done date yet: just hide it
+				const p = { row, task, age_days: Math.floor(age) };
+				if (a && age >= KEEP_DAYS) { out.delete.push(p); tableDelete.push({ index: r.index, ref, row }); } else out.hide.push(p);
+			}
+		}
+		if (o.dryRun) return out;
+
+		// Hide first (row numbers are still the ones just read), then delete bottom-up: the app's table first (it sits
+		// below the typed rows, so deleting there moves nothing above it), then the typed rows.
+		await setHidden(db, tab, out.hide.map(p => p.row), true, sid);
+		await setHidden(db, tab, out.show.map(p => p.row), false, sid);
+		for (const p of out.show) await db.prepare("DELETE FROM sheet_done WHERE tab = ? AND key = ?").bind(tab, norm(p.task)).run();
+		for (const k of seen.keys()) if (!doneKeys.has(k) && !out.show.some(p => norm(p.task) === k))
+			await db.prepare("DELETE FROM sheet_done WHERE tab = ? AND key = ?").bind(tab, k).run();   // row gone or renamed
+
+		for (const d of tableDelete.sort((x, y) => y.index - x.index)) {
+			const cut = d.ref.lastIndexOf(":");
+			// Claim the task (skip it if a sync holds it right now), so the sync won't write the row back.
+			const claim = await db.prepare(`UPDATE actions SET data = json_set(data, '$.sheet_purged_at', ?, '$.sheet_tab', '')
+				WHERE meeting_id = ? AND key = ? AND status = 'done' AND COALESCE(json_extract(data, '$.sync_lock'), 0) < ?`)
+				.bind(new Date(now).toISOString(), d.ref.slice(0, cut), d.ref.slice(cut + 1), now - 60_000).run();
+			if (!claim.meta.changes) { out.notes.push(`Kept ${d.ref} for now (being synced or reopened).`); continue; }
+			await removeRow(db, tab, d.ref, sid);
+		}
+		for (const d of typedDelete.sort((x, y) => y.row - x.row)) {
+			// Re-read the row just before deleting it: only delete if it is still the same Done row.
+			const cur = await graph(db, "GET", `${ws(tab)}/range(address='${um[1]}${d.row}:${lastCol}${d.row}')?$select=values`, undefined, sid);
+			const v = (cur?.values?.[0] || []) as unknown[];
+			if (norm(v[0]) !== d.key || !isDone(v[statusCol])) { out.notes.push(`Row ${d.row} changed since it was read; left alone.`); continue; }
+			try {
+				await graph(db, "POST", `${ws(tab)}/range(address='${d.row}:${d.row}')/delete`, { shift: "Up" }, sid);
+				await db.prepare("DELETE FROM sheet_done WHERE tab = ? AND key = ?").bind(tab, d.key).run();
+			} catch (e) {
+				out.notes.push(`Couldn't delete row ${d.row} (${String(e instanceof Error ? e.message : e).slice(0, 120)}); left hidden.`);
+				await setHidden(db, tab, [d.row], true, sid);
+			}
+		}
+		return out;
+	} finally { await closeSession(db, sid); }
+}
+
+/** Hide Done rows and delete the ones older than 30 days, in every tab listed in TTP_CLEANUP_TABS.
+ *  dryRun lists what would happen and changes nothing. testText/testDays treat one typed row as that many days old. */
+export async function tidySheets(db: D1Database, o: TidyOpts = {}) {
+	if (!sheetOn()) return { tabs: [], note: "Sheet sync is off" };
+	await cachePut(db, `tidy:${new Date().toISOString().slice(0, 10)}`, "1", 2 * DAY);   // a run by hand counts as today's
+	const tabs = cleanupTabs();
+	if (!tabs.length) return { tabs: [], note: "TTP_CLEANUP_TABS is empty" };
+	const results = [];
+	for (const tab of tabs) {
+		try { results.push(await tidyTab(db, tab, o)); }
+		catch (e) { results.push({ tab, error: e instanceof Error ? e.message : String(e) }); }
+	}
+	return { dry_run: !!o.dryRun, keep_days: KEEP_DAYS, tabs: results };
+}
+/** Once a day, on the first sweep after 11:00 UTC (6-7 AM Eastern). */
+export async function tidyDaily(db: D1Database) {
+	if (!sheetOn() || !cleanupTabs().length || new Date().getUTCHours() < 11) return null;
+	const k = `tidy:${new Date().toISOString().slice(0, 10)}`;
+	if (await cacheGet(db, k)) return null;
+	await cachePut(db, k, "1", 2 * DAY);   // claim the day first so a failure doesn't retry every 15 minutes
+	const r = await tidySheets(db);
+	console.log("tidy", JSON.stringify(r).slice(0, 2000));
+	return r;
 }

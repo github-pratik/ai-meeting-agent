@@ -29,6 +29,7 @@ export default defineConfig({
 			MS_CLIENT_SECRET: bindings.secret(),
 			MS_TTP_DRIVE_ID: bindings.secret(),               // the Time Task Plan workbook (drive id + item id)
 			MS_TTP_ITEM_ID: bindings.secret(),
+			TTP_CLEANUP_TABS: bindings.secret(),              // tabs whose Done rows are hidden daily and deleted 30 days later (comma-separated; empty = off)
 			GROQ_API_KEY: bindings.secret(),                  // Groq Whisper, backup transcriber (free tier)
 			GROQ_MODEL: bindings.text("whisper-large-v3-turbo"),         // or "whisper-large-v3" (full model)
 		},
